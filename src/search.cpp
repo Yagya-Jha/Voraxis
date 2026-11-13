@@ -9,6 +9,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#ifndef _WIN32
+#include <sys/select.h>
+#include <unistd.h>
+#endif
 
 namespace Voraxis {
 namespace Search {
@@ -132,6 +136,22 @@ void checkTime(const SearchLimits& limits, long long nodes) {
         static HANDLE hStdin = GetStdHandle(STD_INPUT_HANDLE);
         DWORD bytesAvail = 0;
         if (PeekNamedPipe(hStdin, NULL, 0, NULL, &bytesAvail, NULL) && bytesAvail > 0) {
+            std::string line;
+            if (std::getline(std::cin, line)) {
+                if (line == "stop") {
+                    stopSearch.store(true, std::memory_order_relaxed);
+                } else if (line == "quit") {
+                    stopSearch.store(true, std::memory_order_relaxed);
+                    exit(0);
+                }
+            }
+        }
+#else
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(STDIN_FILENO, &fds);
+        struct timeval tv = {0, 0};
+        if (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) > 0) {
             std::string line;
             if (std::getline(std::cin, line)) {
                 if (line == "stop") {

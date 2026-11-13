@@ -10,6 +10,13 @@ struct ThreadHandle {
     HANDLE hThread = NULL;
     HANDLE hStartEvent = NULL;
     HANDLE hDoneEvent = NULL;
+#else
+    std::thread thread;
+    std::mutex mtx;
+    std::condition_variable cvStart;
+    std::condition_variable cvDone;
+    bool startWork = false;
+    bool workDone = true;
 #endif
     std::atomic<bool> exitRequested{false};
 };
@@ -30,6 +37,26 @@ static DWORD WINAPI workerThreadProc(LPVOID lpParam) {
         SetEvent(th->hDoneEvent);
     }
     return 0;
+}
+#else
+static void workerThreadProcPosix(ThreadHandle* th) {
+    while (!th->exitRequested.load()) {
+        {
+            std::unique_lock<std::mutex> lock(th->mtx);
+            th->cvStart.wait(lock, [th]() { return th->startWork || th->exitRequested.load(); });
+            if (th->exitRequested.load()) break;
+            th->startWork = false;
+            th->workDone = false;
+        }
+
+        workers[th->id]->searchRoot(false);
+
+        {
+            std::unique_lock<std::mutex> lock(th->mtx);
+            th->workDone = true;
+        }
+        th->cvDone.notify_all();
+    }
 }
 #endif
 
@@ -55,6 +82,17 @@ void ThreadPool::init(int count) {
         th->hDoneEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
         th->exitRequested.store(false);
         th->hThread = CreateThread(NULL, 0, workerThreadProc, th.get(), 0, NULL);
+        handles[i] = std::move(th);
+    }
+#else
+    for (int i = 1; i < count; ++i) {
+        workers[i] = std::make_unique<Search::SearchWorker>(i);
+        auto th = std::make_unique<ThreadHandle>();
+        th->id = i;
+        th->exitRequested.store(false);
+        th->startWork = false;
+        th->workDone = true;
+        th->thread = std::thread(workerThreadProcPosix, th.get());
         handles[i] = std::move(th);
     }
 #endif
@@ -87,6 +125,20 @@ void ThreadPool::cleanup() {
             handles[i] = nullptr;
         }
     }
+#else
+    for (size_t i = 1; i < handles.size(); ++i) {
+        if (handles[i]) {
+            {
+                std::lock_guard<std::mutex> lock(handles[i]->mtx);
+                handles[i]->exitRequested.store(true);
+            }
+            handles[i]->cvStart.notify_all();
+            if (handles[i]->thread.joinable()) {
+                handles[i]->thread.join();
+            }
+            handles[i] = nullptr;
+        }
+    }
 #endif
     workers.clear();
     handles.clear();
@@ -108,13 +160,24 @@ Move ThreadPool::startSearch(Board& rootBoard, const Search::SearchLimits& limit
     workers[0]->limits = limits;
 
 #ifdef _WIN32
-
     for (int i = 1; i < activeThreadCount; ++i) {
         workers[i]->reset();
         workers[i]->board = rootBoard;
         workers[i]->limits = limits;
         ResetEvent(handles[i]->hDoneEvent);
         SetEvent(handles[i]->hStartEvent);
+    }
+#else
+    for (int i = 1; i < activeThreadCount; ++i) {
+        workers[i]->reset();
+        workers[i]->board = rootBoard;
+        workers[i]->limits = limits;
+        {
+            std::lock_guard<std::mutex> lock(handles[i]->mtx);
+            handles[i]->startWork = true;
+            handles[i]->workDone = false;
+        }
+        handles[i]->cvStart.notify_all();
     }
 #endif
 
@@ -124,6 +187,11 @@ Move ThreadPool::startSearch(Board& rootBoard, const Search::SearchLimits& limit
 #ifdef _WIN32
     for (int i = 1; i < activeThreadCount; ++i) {
         WaitForSingleObject(handles[i]->hDoneEvent, INFINITE);
+    }
+#else
+    for (int i = 1; i < activeThreadCount; ++i) {
+        std::unique_lock<std::mutex> lock(handles[i]->mtx);
+        handles[i]->cvDone.wait(lock, [i]() { return handles[i]->workDone; });
     }
 #endif
 

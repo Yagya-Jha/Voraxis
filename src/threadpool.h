@@ -9,6 +9,10 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <thread>
+#include <mutex>
+#include <condition_variable>
 #endif
 
 namespace Voraxis {
