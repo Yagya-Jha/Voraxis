@@ -16,3 +16,6 @@ __pycache__/
 books/syzygy/
 *.rtbw
 *.rtbz
+
+# Lichess Bot
+/lichess-bot/
