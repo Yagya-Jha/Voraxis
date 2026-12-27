@@ -125,6 +125,7 @@ void Board::clear() {
     pliesFromNull = 0;
     fullmoveNumber = 1;
     zobristKey = 0ULL;
+    pawnKey = 0ULL;
     history.clear();
     repetitionHistory.clear();
 }
@@ -166,8 +167,27 @@ uint64_t Board::computeZobrist() const {
     return key;
 }
 
+uint64_t Board::computePawnKey() const {
+    uint64_t key = 0ULL;
+    uint64_t bb = pieceBB[W_PAWN];
+    while (bb) {
+        int sq = __builtin_ctzll(bb);
+        bb &= bb - 1;
+        key ^= zobristPieces[W_PAWN][sq];
+    }
+    bb = pieceBB[B_PAWN];
+    while (bb) {
+        int sq = __builtin_ctzll(bb);
+        bb &= bb - 1;
+        key ^= zobristPieces[B_PAWN][sq];
+    }
+    return key;
+}
+
 bool Board::loadFEN(const std::string& fen) {
     clear();
+    if (history.capacity() < 256) history.reserve(256);
+    if (repetitionHistory.capacity() < 256) repetitionHistory.reserve(256);
     std::istringstream iss(fen);
     std::string piecePlacement, side, castling, ep;
     int halfmove = 0, fullmove = 1;
@@ -234,6 +254,7 @@ bool Board::loadFEN(const std::string& fen) {
     fullmoveNumber = (fullmove > 0) ? fullmove : 1;
 
     zobristKey = computeZobrist();
+    pawnKey = computePawnKey();
     repetitionHistory.push_back(zobristKey);
     return true;
 }
@@ -333,7 +354,11 @@ void Board::applyMove(const Move& move) {
     undo.halfmoveClock = halfmoveClock;
     undo.pliesFromNull = pliesFromNull;
     undo.zobristKey = zobristKey;
+    undo.pawnKey = pawnKey;
     history.push_back(undo);
+
+    zobristKey ^= zobristCastling[castlingRights];
+    zobristKey ^= zobristEP[(epSquare != SQ_NONE) ? epSquare : 64];
 
     if (pieceType(move.piece) == PAWN || move.captured != NO_PIECE) {
         halfmoveClock = 0;
@@ -351,35 +376,46 @@ void Board::applyMove(const Move& move) {
     }
 
     if (move.captured != NO_PIECE) {
-        if (move.isEnPassant) {
-            int capSq = (sideToMove == WHITE) ? (move.to - 8) : (move.to + 8);
-            removePiece(move.captured, capSq);
-        } else {
-            removePiece(move.captured, move.to);
+        int capSq = move.isEnPassant
+            ? ((sideToMove == WHITE) ? (move.to - 8) : (move.to + 8))
+            : move.to;
+        removePiece(move.captured, capSq);
+        zobristKey ^= zobristPieces[move.captured][capSq];
+        if (pieceType(move.captured) == PAWN) {
+            pawnKey ^= zobristPieces[move.captured][capSq];
         }
     }
 
     removePiece(move.piece, move.from);
+    zobristKey ^= zobristPieces[move.piece][move.from];
+    if (pieceType(move.piece) == PAWN) {
+        pawnKey ^= zobristPieces[move.piece][move.from];
+    }
 
-    if (move.promotion != NO_PIECE) {
-        placePiece(move.promotion, move.to);
-    } else {
-        placePiece(move.piece, move.to);
+    int placedPiece = (move.promotion != NO_PIECE) ? move.promotion : move.piece;
+    placePiece(placedPiece, move.to);
+    zobristKey ^= zobristPieces[placedPiece][move.to];
+    if (pieceType(placedPiece) == PAWN) {
+        pawnKey ^= zobristPieces[placedPiece][move.to];
     }
 
     if (move.isCastling) {
         if (move.to == G1) {
             removePiece(W_ROOK, H1);
             placePiece(W_ROOK, F1);
+            zobristKey ^= zobristPieces[W_ROOK][H1] ^ zobristPieces[W_ROOK][F1];
         } else if (move.to == C1) {
             removePiece(W_ROOK, A1);
             placePiece(W_ROOK, D1);
+            zobristKey ^= zobristPieces[W_ROOK][A1] ^ zobristPieces[W_ROOK][D1];
         } else if (move.to == G8) {
             removePiece(B_ROOK, H8);
             placePiece(B_ROOK, F8);
+            zobristKey ^= zobristPieces[B_ROOK][H8] ^ zobristPieces[B_ROOK][F8];
         } else if (move.to == C8) {
             removePiece(B_ROOK, A8);
             placePiece(B_ROOK, D8);
+            zobristKey ^= zobristPieces[B_ROOK][A8] ^ zobristPieces[B_ROOK][D8];
         }
     }
 
@@ -388,7 +424,9 @@ void Board::applyMove(const Move& move) {
     }
     sideToMove ^= 1;
 
-    zobristKey = computeZobrist();
+    zobristKey ^= zobristSide;
+    zobristKey ^= zobristCastling[castlingRights];
+    zobristKey ^= zobristEP[(epSquare != SQ_NONE) ? epSquare : 64];
     repetitionHistory.push_back(zobristKey);
 }
 
@@ -441,6 +479,7 @@ void Board::undoMove(const Move& move) {
     halfmoveClock = undo.halfmoveClock;
     pliesFromNull = undo.pliesFromNull;
     zobristKey = undo.zobristKey;
+    pawnKey = undo.pawnKey;
 }
 
 void Board::makeNullMove() {
@@ -452,12 +491,15 @@ void Board::makeNullMove() {
     undo.halfmoveClock = halfmoveClock;
     undo.pliesFromNull = pliesFromNull;
     undo.zobristKey = zobristKey;
+    undo.pawnKey = pawnKey;
     history.push_back(undo);
 
+    zobristKey ^= zobristEP[(epSquare != SQ_NONE) ? epSquare : 64];
     epSquare = SQ_NONE;
+    zobristKey ^= zobristEP[64];
     pliesFromNull = 0;
     sideToMove ^= 1;
-    zobristKey = computeZobrist();
+    zobristKey ^= zobristSide;
     repetitionHistory.push_back(zobristKey);
 }
 
@@ -473,6 +515,7 @@ void Board::undoNullMove() {
     halfmoveClock = undo.halfmoveClock;
     pliesFromNull = undo.pliesFromNull;
     zobristKey = undo.zobristKey;
+    pawnKey = undo.pawnKey;
 }
 
 bool Board::hasNonPawnMaterial(int color) const {

@@ -24,9 +24,9 @@ struct SearchLimits {
 
 enum TTFlag : uint8_t {
     TT_NONE = 0,
-    TT_EXACT,
-    TT_LOWERBOUND,
-    TT_UPPERBOUND
+    TT_UPPERBOUND = 1,
+    TT_LOWERBOUND = 2,
+    TT_EXACT = 3
 };
 
 constexpr int MAX_PLY = 128;
@@ -36,31 +36,49 @@ constexpr int TB_WIN_SCORE = 29000;
 constexpr int TB_WIN_THRESHOLD = 28000;
 constexpr int VALUE_INFINITE = 32001;
 constexpr int VALUE_NONE = 32002;
-constexpr size_t TT_ENTRIES = 1048576;
 
-struct TTEntry {
-    uint64_t key = 0;
+struct TTData {
+    uint16_t move16 = 0;
     int16_t score = 0;
     int16_t staticEval = VALUE_NONE;
     int8_t depth = 0;
-    uint8_t flag = TT_NONE;
-    uint8_t gen = 0;
-    Move bestMove;
+    uint8_t genBound8 = 0;
+
+    TTFlag flag() const { return static_cast<TTFlag>(genBound8 & 0x03); }
+    bool isPV() const { return (genBound8 & 0x04) != 0; }
+    uint8_t gen() const { return static_cast<uint8_t>(genBound8 & 0xF8); }
 };
+
+struct TTEntry {
+    std::atomic<uint64_t> keyXorData;
+    std::atomic<uint64_t> data;
+};
+static_assert(sizeof(TTEntry) == 16, "TTEntry must be exactly 16 bytes");
+static_assert(std::atomic<uint64_t>::is_always_lock_free, "atomic<uint64_t> must be lock-free");
+
+struct alignas(64) TTCluster {
+    TTEntry entries[4];
+};
+static_assert(sizeof(TTCluster) == 64, "TTCluster must be exactly 64 bytes");
 
 extern std::atomic<bool> stopSearch;
 extern std::atomic<bool> quitRequested;
-extern size_t ttMask;
-extern std::vector<TTEntry> ttTable;
+extern std::unique_ptr<TTCluster[]> ttClusters;
+extern size_t ttClusterMask;
+extern size_t ttClusterCount;
 extern std::atomic<uint8_t> ttGen;
 
 long long nowMs();
 void checkTime(int threadId, const SearchLimits& limits, long long nodes);
 
+uint16_t packMove(const Move& m);
+Move unpackMove(uint16_t m16, const Board& board);
+
 int scoreToTT(int score, int ply);
 int scoreFromTT(int score, int ply);
-bool probeTT(uint64_t key, TTEntry& out);
-void storeTT(uint64_t key, int depth, int score, TTFlag flag, Move bestMove, int ply, int staticEval = VALUE_NONE);
+void prefetchTT(uint64_t key);
+bool probeTT(uint64_t key, TTData& out);
+void storeTT(uint64_t key, int depth, int score, TTFlag flag, Move bestMove, int ply, int staticEval = VALUE_NONE, bool ttPV = false);
 void clearTT();
 void setTTSize(size_t mbSize);
 int getHashFull();
@@ -87,7 +105,7 @@ struct SearchWorker {
     int negamax(int depth, int alpha, int beta, int ply, bool allowNull, Move excludedMove, Move prevMove);
     int quiescence(int alpha, int beta, int ply);
     int scoreMove(const Move& move, int ply, const Move& ttMove, const Move& prevMove);
-    std::vector<Move> returnSortedMoves(int ply, const Move& prevMove);
+    void getSortedMoves(Movegen::MoveList& legalMoves, int ply, const Move& prevMove);
 };
 
 int getPieceValue(int pType);

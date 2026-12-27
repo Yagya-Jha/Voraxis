@@ -107,7 +107,8 @@ bool probeRoot(const Board& board, Move& bestMove, int& wdlScore) {
     else if (prom == TB_PROMOTES_KNIGHT) expectedPromType = KNIGHT;
 
     Board copyBoard = board;
-    std::vector<Move> legalMoves = Movegen::generateLegalMoves(copyBoard);
+    Movegen::MoveList legalMoves;
+    Movegen::generateLegalMoves(copyBoard, legalMoves);
     for (const auto& m : legalMoves) {
         if (m.from == from && m.to == to) {
             if (expectedPromType == NONE && m.promotion == NO_PIECE) {

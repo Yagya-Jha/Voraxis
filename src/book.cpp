@@ -197,7 +197,8 @@ Move getBookMove(Board& board, int maxMoves) {
     else if (promCode == 3) targetPromType = ROOK;
     else if (promCode == 4) targetPromType = QUEEN;
 
-    std::vector<Move> legalMoves = Movegen::generateLegalMoves(board);
+    Movegen::MoveList legalMoves;
+    Movegen::generateLegalMoves(board, legalMoves);
     for (const auto& m : legalMoves) {
         if (m.from == fromSq && m.to == toSq) {
             if (promCode == 0) {

@@ -19,8 +19,9 @@ namespace Search {
 
 std::atomic<bool> stopSearch(false);
 std::atomic<bool> quitRequested(false);
-size_t ttMask = TT_ENTRIES - 1;
-std::vector<TTEntry> ttTable(TT_ENTRIES);
+std::unique_ptr<TTCluster[]> ttClusters;
+size_t ttClusterMask = 0;
+size_t ttClusterCount = 0;
 std::atomic<uint8_t> ttGen(0);
 
 static int lmrTable[64][64];
@@ -40,6 +41,41 @@ static void initLMRTable() {
     lmrInitialized = true;
 }
 
+uint16_t packMove(const Move& m) {
+    if (m.from < 0 || m.from > 63 || m.to < 0 || m.to > 63 || m.from == m.to) {
+        return 0;
+    }
+    uint16_t special = 0;
+    uint16_t promo = 0;
+    if (m.promotion != NO_PIECE) {
+        special = 1;
+        int pt = pieceType(m.promotion);
+        promo = static_cast<uint16_t>(std::max(0, std::min(3, pt - KNIGHT)));
+    } else if (m.isEnPassant) {
+        special = 2;
+    } else if (m.isCastling) {
+        special = 3;
+    }
+    return static_cast<uint16_t>(m.from | (m.to << 6) | (promo << 12) | (special << 14));
+}
+
+Move unpackMove(uint16_t m16, const Board& board) {
+    if (m16 == 0) return Move();
+    int from = m16 & 0x3F;
+    int to = (m16 >> 6) & 0x3F;
+    int promoCode = (m16 >> 12) & 0x3;
+    int special = (m16 >> 14) & 0x3;
+    int piece = board.pieceOnSq[from];
+    if (piece == NO_PIECE) return Move();
+    int side = pieceColor(piece);
+    bool isEP = (special == 2);
+    bool isCastle = (special == 3);
+    int promo = (special == 1) ? ((side == WHITE ? W_KNIGHT : B_KNIGHT) + promoCode) : NO_PIECE;
+    int cap = isEP ? (side == WHITE ? B_PAWN : W_PAWN) : board.pieceOnSq[to];
+    bool isDPP = (pieceType(piece) == PAWN && std::abs(squareRank(to) - squareRank(from)) == 2);
+    return Move(from, to, piece, cap, promo, isCastle, isEP, isDPP);
+}
+
 int scoreToTT(int score, int ply) {
     if (score == VALUE_NONE || score >= VALUE_INFINITE || score <= -VALUE_INFINITE) return score;
     if (score >= TB_WIN_THRESHOLD) return std::min(score + ply, MATE_SCORE);
@@ -54,86 +90,166 @@ int scoreFromTT(int score, int ply) {
     return score;
 }
 
-static inline uint64_t packTTData(int16_t score, int16_t staticEval, int8_t depth, uint8_t gen, uint8_t flag, const Move& m) {
-    uint64_t d = ((uint64_t)(uint16_t)score << 48)
-               | ((uint64_t)(uint16_t)staticEval << 32)
-               | ((uint64_t)(uint8_t)depth << 24)
-               | ((uint64_t)(uint8_t)gen << 16)
-               | ((uint64_t)(uint8_t)flag);
-    uint64_t mv = ((uint64_t)(m.from & 0x7F))
-                | ((uint64_t)(m.to & 0x7F) << 7)
-                | ((uint64_t)(m.promotion & 0xF) << 14)
-                | ((uint64_t)(m.piece & 0xF) << 18)
-                | ((uint64_t)(m.captured & 0xF) << 22)
-                | ((uint64_t)(m.isCastling ? 1 : 0) << 26)
-                | ((uint64_t)(m.isEnPassant ? 1 : 0) << 27)
-                | ((uint64_t)(m.isDoublePawnPush ? 1 : 0) << 28);
-    return d ^ (mv * 0x9E3779B97F4A7C15ULL);
+static inline uint64_t packTTPayload(const TTData& d) {
+    return (static_cast<uint64_t>(d.move16))
+         | (static_cast<uint64_t>(static_cast<uint16_t>(d.score)) << 16)
+         | (static_cast<uint64_t>(static_cast<uint16_t>(d.staticEval)) << 32)
+         | (static_cast<uint64_t>(static_cast<uint8_t>(d.depth)) << 48)
+         | (static_cast<uint64_t>(d.genBound8) << 56);
 }
 
-bool probeTT(uint64_t key, TTEntry& out) {
-    size_t index = key & ttMask;
-    TTEntry copy = ttTable[index];
-    uint64_t expected = key ^ packTTData(copy.score, copy.staticEval, copy.depth, copy.gen, copy.flag, copy.bestMove);
-    if (copy.flag != TT_NONE && copy.key == expected) {
-        out = copy;
-        return true;
+static inline TTData unpackTTPayload(uint64_t raw) {
+    TTData d;
+    d.move16 = static_cast<uint16_t>(raw & 0xFFFFULL);
+    d.score = static_cast<int16_t>((raw >> 16) & 0xFFFFULL);
+    d.staticEval = static_cast<int16_t>((raw >> 32) & 0xFFFFULL);
+    d.depth = static_cast<int8_t>((raw >> 48) & 0xFFULL);
+    d.genBound8 = static_cast<uint8_t>((raw >> 56) & 0xFFULL);
+    return d;
+}
+
+void prefetchTT(uint64_t key) {
+#if defined(__GNUC__) || defined(__clang__)
+    if (ttClusters) {
+        __builtin_prefetch(&ttClusters[key & ttClusterMask]);
+    }
+#else
+    (void)key;
+#endif
+}
+
+bool probeTT(uint64_t key, TTData& out) {
+    if (!ttClusters) return false;
+    TTCluster& cluster = ttClusters[key & ttClusterMask];
+    for (int i = 0; i < 4; ++i) {
+        uint64_t raw = cluster.entries[i].data.load(std::memory_order_relaxed);
+        uint64_t xk = cluster.entries[i].keyXorData.load(std::memory_order_relaxed);
+        if ((xk ^ raw) == key) {
+            TTData d = unpackTTPayload(raw);
+            if (d.flag() != TT_NONE) {
+                out = d;
+                return true;
+            }
+        }
     }
     return false;
 }
 
-void storeTT(uint64_t key, int depth, int score, TTFlag flag, Move bestMove, int ply, int staticEval) {
-    size_t index = key & ttMask;
-    TTEntry entry = ttTable[index];
-    uint8_t curGen = ttGen.load(std::memory_order_relaxed);
+void storeTT(uint64_t key, int depth, int score, TTFlag flag, Move bestMove, int ply, int staticEval, bool ttPV) {
+    if (!ttClusters) return;
+    TTCluster& cluster = ttClusters[key & ttClusterMask];
+    uint8_t curGen = static_cast<uint8_t>(ttGen.load(std::memory_order_relaxed) & 0xF8);
+    uint16_t newMove16 = packMove(bestMove);
+    int8_t clampedDepth = static_cast<int8_t>(std::max(-128, std::min(127, depth)));
 
-    uint64_t expected = key ^ packTTData(entry.score, entry.staticEval, entry.depth, entry.gen, entry.flag, entry.bestMove);
-    bool isSameKey = (entry.flag != TT_NONE && entry.key == expected);
+    int replaceIdx = 0;
+    int worstValue = 1000000;
 
-    if (entry.flag == TT_NONE || entry.gen != curGen || isSameKey || depth >= entry.depth - 1) {
-        int ttScore = scoreToTT(score, ply);
-        int16_t sEval = (staticEval != VALUE_NONE) ? (int16_t)staticEval : (isSameKey ? entry.staticEval : (int16_t)VALUE_NONE);
-        entry.depth = (int8_t)depth;
-        entry.score = (int16_t)ttScore;
-        entry.staticEval = sEval;
-        entry.flag = flag;
-        entry.gen = curGen;
-        if (bestMove.from != SQ_NONE) {
-            entry.bestMove = bestMove;
-        } else if (!isSameKey) {
-            entry.bestMove = Move();
+    for (int i = 0; i < 4; ++i) {
+        uint64_t raw = cluster.entries[i].data.load(std::memory_order_relaxed);
+        uint64_t xk = cluster.entries[i].keyXorData.load(std::memory_order_relaxed);
+        TTData d = unpackTTPayload(raw);
+        TTFlag oldFlag = d.flag();
+
+        if (oldFlag == TT_NONE) {
+            replaceIdx = i;
+            TTData nd;
+            nd.move16 = newMove16;
+            nd.score = static_cast<int16_t>(scoreToTT(score, ply));
+            nd.staticEval = static_cast<int16_t>(staticEval);
+            nd.depth = clampedDepth;
+            nd.genBound8 = static_cast<uint8_t>(curGen | (ttPV ? 0x04 : 0) | (flag & 0x03));
+            uint64_t nraw = packTTPayload(nd);
+            cluster.entries[replaceIdx].data.store(nraw, std::memory_order_relaxed);
+            cluster.entries[replaceIdx].keyXorData.store(key ^ nraw, std::memory_order_relaxed);
+            return;
         }
-        entry.key = key ^ packTTData(entry.score, entry.staticEval, entry.depth, entry.gen, entry.flag, entry.bestMove);
-        ttTable[index] = entry;
+
+        if ((xk ^ raw) == key) {
+            uint8_t oldAge = static_cast<uint8_t>((256 + curGen - d.gen()) & 0xF8);
+            bool shouldReplace = (flag == TT_EXACT)
+                              || (static_cast<int>(clampedDepth) + 4 + (ttPV ? 2 : 0) > static_cast<int>(d.depth))
+                              || (oldAge > 0);
+            if (shouldReplace) {
+                TTData nd;
+                nd.move16 = (newMove16 != 0) ? newMove16 : d.move16;
+                nd.score = static_cast<int16_t>(scoreToTT(score, ply));
+                nd.staticEval = (staticEval != VALUE_NONE) ? static_cast<int16_t>(staticEval) : d.staticEval;
+                nd.depth = clampedDepth;
+                nd.genBound8 = static_cast<uint8_t>(curGen | ((ttPV || d.isPV()) ? 0x04 : 0) | (flag & 0x03));
+                uint64_t nraw = packTTPayload(nd);
+                cluster.entries[i].data.store(nraw, std::memory_order_relaxed);
+                cluster.entries[i].keyXorData.store(key ^ nraw, std::memory_order_relaxed);
+            } else if (newMove16 != 0 && d.move16 == 0) {
+                d.move16 = newMove16;
+                uint64_t nraw = packTTPayload(d);
+                cluster.entries[i].data.store(nraw, std::memory_order_relaxed);
+                cluster.entries[i].keyXorData.store(key ^ nraw, std::memory_order_relaxed);
+            }
+            return;
+        }
+
+        uint8_t oldAge = static_cast<uint8_t>((256 + curGen - d.gen()) & 0xF8);
+        int value = static_cast<int>(d.depth) - static_cast<int>(oldAge);
+        if (value < worstValue) {
+            worstValue = value;
+            replaceIdx = i;
+        }
     }
+
+    TTData nd;
+    nd.move16 = newMove16;
+    nd.score = static_cast<int16_t>(scoreToTT(score, ply));
+    nd.staticEval = static_cast<int16_t>(staticEval);
+    nd.depth = clampedDepth;
+    nd.genBound8 = static_cast<uint8_t>(curGen | (ttPV ? 0x04 : 0) | (flag & 0x03));
+    uint64_t nraw = packTTPayload(nd);
+    cluster.entries[replaceIdx].data.store(nraw, std::memory_order_relaxed);
+    cluster.entries[replaceIdx].keyXorData.store(key ^ nraw, std::memory_order_relaxed);
 }
 
 void clearTT() {
     ttGen.store(0, std::memory_order_relaxed);
-    std::fill(ttTable.begin(), ttTable.end(), TTEntry{});
+    if (!ttClusters) {
+        setTTSize(64);
+        return;
+    }
+    for (size_t c = 0; c < ttClusterCount; ++c) {
+        for (int i = 0; i < 4; ++i) {
+            ttClusters[c].entries[i].data.store(0ULL, std::memory_order_relaxed);
+            ttClusters[c].entries[i].keyXorData.store(0ULL, std::memory_order_relaxed);
+        }
+    }
 }
 
 void setTTSize(size_t mbSize) {
-    mbSize = std::max((size_t)1, std::min(mbSize, (size_t)2048));
-    size_t targetEntries = (mbSize * 1024 * 1024) / sizeof(TTEntry);
-    size_t entries = 1;
-    while (entries * 2 <= targetEntries) {
-        entries *= 2;
+    mbSize = std::max<size_t>(1, std::min<size_t>(mbSize, 2048));
+    size_t targetClusters = (mbSize * 1024 * 1024) / sizeof(TTCluster);
+    size_t clusters = 1;
+    while (clusters * 2 <= targetClusters) {
+        clusters *= 2;
     }
-    ttMask = entries - 1;
-    ttTable.clear();
-    ttTable.resize(entries, TTEntry{});
+    ttClusters.reset(new TTCluster[clusters]);
+    ttClusterCount = clusters;
+    ttClusterMask = clusters - 1;
+    clearTT();
 }
 
 int getHashFull() {
-    int sampleSize = std::min((size_t)1000, ttTable.size());
-    if (sampleSize == 0) return 0;
-    uint8_t curGen = ttGen.load(std::memory_order_relaxed);
+    if (!ttClusters || ttClusterCount == 0) return 0;
+    size_t sampleClusters = std::min<size_t>(250, ttClusterCount);
+    uint8_t curGen = static_cast<uint8_t>(ttGen.load(std::memory_order_relaxed) & 0xF8);
     int used = 0;
-    for (int i = 0; i < sampleSize; ++i) {
-        if (ttTable[i].flag != TT_NONE && ttTable[i].gen == curGen) used++;
+    for (size_t c = 0; c < sampleClusters; ++c) {
+        for (int i = 0; i < 4; ++i) {
+            uint64_t raw = ttClusters[c].entries[i].data.load(std::memory_order_relaxed);
+            uint8_t gb = static_cast<uint8_t>((raw >> 56) & 0xFFULL);
+            if ((gb & 0x03) != TT_NONE && (gb & 0xF8) == curGen) {
+                used++;
+            }
+        }
     }
-    return (used * 1000) / sampleSize;
+    return (used * 1000) / static_cast<int>(sampleClusters * 4);
 }
 
 long long nowMs() {
@@ -310,12 +426,12 @@ std::vector<Move> extractPV(Board board, int depth) {
     std::vector<Move> pv;
     std::vector<uint64_t> seen;
     for (int i = 0; i < depth && i < 64; ++i) {
-        TTEntry entry;
-        if (!probeTT(board.zobristKey, entry) || entry.bestMove.from == SQ_NONE) {
+        TTData entry;
+        if (!probeTT(board.zobristKey, entry) || entry.move16 == 0) {
             break;
         }
-        Move m = entry.bestMove;
-        if (!isLegalMove(board, m)) break;
+        Move m = unpackMove(entry.move16, board);
+        if (m.from == SQ_NONE || !isLegalMove(board, m)) break;
         if (std::find(seen.begin(), seen.end(), board.zobristKey) != seen.end()) break;
         seen.push_back(board.zobristKey);
         pv.push_back(m);
@@ -388,18 +504,17 @@ int SearchWorker::scoreMove(const Move& move, int ply, const Move& ttMove, const
     return 0;
 }
 
-std::vector<Move> SearchWorker::returnSortedMoves(int ply, const Move& prevMove) {
-    std::vector<Move> legalMoves = Movegen::generateLegalMoves(board);
+void SearchWorker::getSortedMoves(Movegen::MoveList& legalMoves, int ply, const Move& prevMove) {
+    Movegen::generateLegalMoves(board, legalMoves);
     Move ttMove;
-    TTEntry entry;
-    if (probeTT(board.zobristKey, entry)) {
-        ttMove = entry.bestMove;
+    TTData entry;
+    if (probeTT(board.zobristKey, entry) && entry.move16 != 0) {
+        ttMove = unpackMove(entry.move16, board);
     }
 
     std::sort(legalMoves.begin(), legalMoves.end(), [this, ply, ttMove, prevMove](const Move& a, const Move& b) {
         return scoreMove(a, ply, ttMove, prevMove) > scoreMove(b, ply, ttMove, prevMove);
     });
-    return legalMoves;
 }
 
 class MovePicker {
@@ -422,8 +537,8 @@ public:
     Move prevMove;
     bool inCheck;
     Stage stage;
-    std::vector<Move> moves;
-    size_t moveIndex;
+    Movegen::MoveList moves;
+    int moveIndex;
 
     MovePicker(SearchWorker& w, int p, const Move& tt, const Move& prev, bool check)
         : worker(w), board(w.board), ply(p), ttMove(tt), prevMove(prev), inCheck(check), stage(STAGE_TT), moveIndex(0) {
@@ -441,7 +556,7 @@ public:
                     break;
                 }
                 case STAGE_GEN_EVASIONS: {
-                    moves = Movegen::generateLegalMoves(board, Movegen::GEN_ALL);
+                    Movegen::generateLegalMoves(board, moves, Movegen::GEN_ALL);
                     std::sort(moves.begin(), moves.end(), [this](const Move& m1, const Move& m2) {
                         return worker.scoreMove(m1, ply, ttMove, prevMove) > worker.scoreMove(m2, ply, ttMove, prevMove);
                     });
@@ -450,7 +565,7 @@ public:
                     break;
                 }
                 case STAGE_EVASIONS: {
-                    while (moveIndex < moves.size()) {
+                    while (moveIndex < moves.count) {
                         Move candidate = moves[moveIndex++];
                         if (candidate == ttMove) continue;
                         move = candidate;
@@ -460,7 +575,7 @@ public:
                     break;
                 }
                 case STAGE_GEN_CAPTURES: {
-                    moves = Movegen::generateLegalMoves(board, Movegen::GEN_CAPTURES);
+                    Movegen::generateLegalMoves(board, moves, Movegen::GEN_CAPTURES);
                     std::sort(moves.begin(), moves.end(), [this](const Move& m1, const Move& m2) {
                         return worker.scoreMove(m1, ply, ttMove, prevMove) > worker.scoreMove(m2, ply, ttMove, prevMove);
                     });
@@ -469,7 +584,7 @@ public:
                     break;
                 }
                 case STAGE_CAPTURES: {
-                    while (moveIndex < moves.size()) {
+                    while (moveIndex < moves.count) {
                         Move candidate = moves[moveIndex++];
                         if (candidate == ttMove) continue;
                         move = candidate;
@@ -479,7 +594,7 @@ public:
                     break;
                 }
                 case STAGE_GEN_QUIETS: {
-                    moves = Movegen::generateLegalMoves(board, Movegen::GEN_QUIETS);
+                    Movegen::generateLegalMoves(board, moves, Movegen::GEN_QUIETS);
                     std::sort(moves.begin(), moves.end(), [this](const Move& m1, const Move& m2) {
                         return worker.scoreMove(m1, ply, ttMove, prevMove) > worker.scoreMove(m2, ply, ttMove, prevMove);
                     });
@@ -488,7 +603,7 @@ public:
                     break;
                 }
                 case STAGE_QUIETS: {
-                    while (moveIndex < moves.size()) {
+                    while (moveIndex < moves.count) {
                         Move candidate = moves[moveIndex++];
                         if (candidate == ttMove) continue;
                         move = candidate;
@@ -527,7 +642,9 @@ int SearchWorker::quiescence(int alpha, int beta, int ply) {
         }
         if (board.isFiftyMoveDraw()) {
             if (!inCheck) return 0;
-            return Movegen::generateLegalMoves(board).empty() ? (-MATE_SCORE + ply) : 0;
+            Movegen::MoveList legal;
+            Movegen::generateLegalMoves(board, legal);
+            return legal.empty() ? (-MATE_SCORE + ply) : 0;
         }
     }
 
@@ -541,11 +658,11 @@ int SearchWorker::quiescence(int alpha, int beta, int ply) {
         }
     }
 
-    std::vector<Move> legalMoves;
+    Movegen::MoveList legalMoves;
     if (inCheck) {
-        legalMoves = returnSortedMoves(ply, Move());
+        getSortedMoves(legalMoves, ply, Move());
     } else {
-        legalMoves = Movegen::generateLegalMoves(board, Movegen::GEN_CAPTURES);
+        Movegen::generateLegalMoves(board, legalMoves, Movegen::GEN_CAPTURES);
         std::sort(legalMoves.begin(), legalMoves.end(), [this, ply](const Move& a, const Move& b) {
             return scoreMove(a, ply, Move(), Move()) > scoreMove(b, ply, Move(), Move());
         });
@@ -566,6 +683,7 @@ int SearchWorker::quiescence(int alpha, int beta, int ply) {
         }
 
         board.applyMove(move);
+        prefetchTT(board.zobristKey);
         int score = -quiescence(-beta, -alpha, ply + 1);
         board.undoMove(move);
 
@@ -605,7 +723,9 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         }
         if (board.isFiftyMoveDraw()) {
             if (!inCheck) return 0;
-            return Movegen::generateLegalMoves(board).empty() ? (-MATE_SCORE + ply) : 0;
+            Movegen::MoveList legal;
+            Movegen::generateLegalMoves(board, legal);
+            return legal.empty() ? (-MATE_SCORE + ply) : 0;
         }
     }
 
@@ -627,21 +747,22 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
 
     bool isPV = (beta - alpha > 1);
 
-    TTEntry entry;
+    TTData entry;
     Move ttMove;
     int ttScore = 0;
     bool ttHit = probeTT(board.zobristKey, entry);
     if (ttHit) {
-        ttMove = entry.bestMove;
+        ttMove = unpackMove(entry.move16, board);
         ttScore = scoreFromTT(entry.score, ply);
-        if (ply > 0 && entry.depth >= depth && excludedMove.from == SQ_NONE) {
-            if (entry.flag == TT_EXACT) {
+        if (ply > 0 && board.halfmoveClock < 90 && entry.depth >= depth && excludedMove.from == SQ_NONE) {
+            TTFlag ttFlag = entry.flag();
+            if (ttFlag == TT_EXACT) {
                 return ttScore;
             }
-            if (entry.flag == TT_LOWERBOUND && ttScore >= beta) {
+            if (ttFlag == TT_LOWERBOUND && ttScore >= beta) {
                 return ttScore;
             }
-            if (entry.flag == TT_UPPERBOUND && ttScore <= alpha) {
+            if (ttFlag == TT_UPPERBOUND && ttScore <= alpha) {
                 return ttScore;
             }
         }
@@ -686,7 +807,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
             if (tbFlag == TT_EXACT ||
                 (tbFlag == TT_LOWERBOUND && tbScore >= beta) ||
                 (tbFlag == TT_UPPERBOUND && tbScore <= alpha)) {
-                storeTT(board.zobristKey, std::min(depth + 6, 127), tbScore, tbFlag, Move(), ply, staticEval);
+                storeTT(board.zobristKey, std::min(depth + 6, 127), tbScore, tbFlag, Move(), ply, staticEval, isPV);
                 return tbScore;
             }
             if (isPV) {
@@ -718,6 +839,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         if (staticEval >= beta) {
             int R = 2 + (depth >= 6 ? 1 : 0);
             board.makeNullMove();
+            prefetchTT(board.zobristKey);
             int nullScore = -negamax(depth - 1 - R, -beta, -beta + 1, ply + 1, false, Move(), Move());
             board.undoNullMove();
 
@@ -730,7 +852,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
 
     int extension = 0;
     if (ply > 0 && depth >= 6 && ttHit && ttMove.from != SQ_NONE &&
-        (entry.flag == TT_LOWERBOUND || entry.flag == TT_EXACT) &&
+        (entry.flag() == TT_LOWERBOUND || entry.flag() == TT_EXACT) &&
         entry.depth >= depth - 3 && std::abs(ttScore) < MATE_THRESHOLD &&
         excludedMove.from == SQ_NONE) {
 
@@ -803,6 +925,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         }
 
         board.applyMove(move);
+        prefetchTT(board.zobristKey);
         int score = 0;
         int moveExtension = (move == ttMove) ? extension : 0;
         int targetDepth = depth - 1 + moveExtension;
@@ -892,7 +1015,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
                 }
             }
             if (excludedMove.from == SQ_NONE) {
-                storeTT(board.zobristKey, depth, beta, TT_LOWERBOUND, move, ply, staticEval);
+                storeTT(board.zobristKey, depth, beta, TT_LOWERBOUND, move, ply, staticEval, isPV);
             }
             return beta;
         }
@@ -915,7 +1038,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
 
     if (excludedMove.from == SQ_NONE) {
         TTFlag flag = (alpha > originalAlpha) ? TT_EXACT : TT_UPPERBOUND;
-        storeTT(board.zobristKey, depth, alpha, flag, bestMoveFound, ply, staticEval);
+        storeTT(board.zobristKey, depth, alpha, flag, bestMoveFound, ply, staticEval, isPV);
     }
 
     return alpha;
@@ -923,7 +1046,8 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
 
 Move SearchWorker::searchRoot(bool isMainThread) {
     if (isMainThread) {
-        ttGen.fetch_add(1, std::memory_order_relaxed);
+        if (!ttClusters) setTTSize(64);
+        ttGen.fetch_add(8, std::memory_order_relaxed);
     }
 
     int maxDepth = (limits.depth > 0) ? std::min(limits.depth, MAX_PLY - 1) : (MAX_PLY - 1);
@@ -931,7 +1055,8 @@ Move SearchWorker::searchRoot(bool isMainThread) {
         maxDepth = 5;
     }
 
-    std::vector<Move> legalMoves = returnSortedMoves(0, Move());
+    Movegen::MoveList legalMoves;
+    getSortedMoves(legalMoves, 0, Move());
     if (legalMoves.empty()) {
         return Move();
     }
@@ -983,8 +1108,9 @@ Move SearchWorker::searchRoot(bool isMainThread) {
             int iterBestScore = -MATE_SCORE;
             int searchAlpha = alpha;
 
-            for (Move move : legalMoves) {
+            for (const Move& move : legalMoves) {
                 board.applyMove(move);
+                prefetchTT(board.zobristKey);
                 int score = 0;
                 int targetDepth = currDepth - 1;
 
@@ -1062,7 +1188,7 @@ Move SearchWorker::searchRoot(bool isMainThread) {
             bestMove = currentIterBestMove;
             bestScore = currentIterScore;
             prevScore = currentIterScore;
-            storeTT(board.zobristKey, currDepth, prevScore, TT_EXACT, bestMove, 0, staticEvalStack[0]);
+            storeTT(board.zobristKey, currDepth, prevScore, TT_EXACT, bestMove, 0, staticEvalStack[0], true);
 
             if (isMainThread) {
                 long long elapsed = limits.startTime > 0 ? (nowMs() - limits.startTime) : 0;
@@ -1100,7 +1226,7 @@ Move SearchWorker::searchRoot(bool isMainThread) {
             }
         }
 
-        legalMoves = returnSortedMoves(0, Move());
+        getSortedMoves(legalMoves, 0, Move());
 
         if (isMainThread && !limits.fixedMoveTime && (limits.optimumTime > 0 || limits.time > 0)) {
             long long elapsed = nowMs() - limits.startTime;

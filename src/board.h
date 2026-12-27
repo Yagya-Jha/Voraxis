@@ -87,6 +87,7 @@ struct UndoInfo {
     int halfmoveClock = 0;
     int pliesFromNull = 0;
     uint64_t zobristKey = 0ULL;
+    uint64_t pawnKey = 0ULL;
 };
 
 class Board {
@@ -102,6 +103,7 @@ public:
     int pliesFromNull = 0;
     int fullmoveNumber = 1;
     uint64_t zobristKey = 0ULL;
+    uint64_t pawnKey = 0ULL;
 
     std::vector<UndoInfo> history;
     std::vector<uint64_t> repetitionHistory;
@@ -129,6 +131,7 @@ public:
 
     static void initZobrist();
     uint64_t computeZobrist() const;
+    uint64_t computePawnKey() const;
 
 private:
     void clear();

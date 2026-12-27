@@ -2,10 +2,33 @@
 #define MOVEGEN_H
 
 #include "board.h"
+#include <utility>
 #include <vector>
 
 namespace Voraxis {
 namespace Movegen {
+
+struct MoveList {
+    Move moves[256];
+    int count = 0;
+
+    int size() const { return count; }
+    bool empty() const { return count == 0; }
+    void clear() { count = 0; }
+    void push_back(const Move& m) {
+        if (count < 256) moves[count++] = m;
+    }
+    template <typename... Args>
+    void emplace_back(Args&&... args) {
+        if (count < 256) moves[count++] = Move(std::forward<Args>(args)...);
+    }
+    Move& operator[](int i) { return moves[i]; }
+    const Move& operator[](int i) const { return moves[i]; }
+    Move* begin() { return moves; }
+    Move* end() { return moves + count; }
+    const Move* begin() const { return moves; }
+    const Move* end() const { return moves + count; }
+};
 
 void initAttackTables();
 
@@ -25,6 +48,8 @@ enum MoveGenType {
     GEN_QUIETS = 2
 };
 
+void generatePseudoMoves(const Board& board, MoveList& pseudoMoves, MoveGenType type = GEN_ALL);
+void generateLegalMoves(Board& board, MoveList& legalMoves, MoveGenType type = GEN_ALL);
 std::vector<Move> generateLegalMoves(Board& board, MoveGenType type = GEN_ALL);
 
 bool isCheckmate(Board& board);

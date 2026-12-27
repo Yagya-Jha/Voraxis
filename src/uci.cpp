@@ -33,7 +33,8 @@ static void parsePosition(std::istringstream& iss, Board& board) {
     if (token == "moves") {
         std::string moveStr;
         while (iss >> moveStr) {
-            std::vector<Move> legalMoves = Movegen::generateLegalMoves(board);
+            Movegen::MoveList legalMoves;
+            Movegen::generateLegalMoves(board, legalMoves);
             bool found = false;
             for (const auto& m : legalMoves) {
                 if (m.toUCI() == moveStr) {
@@ -50,6 +51,74 @@ static void parsePosition(std::istringstream& iss, Board& board) {
             }
         }
     }
+}
+
+void runBench(int depth) {
+    if (depth < 1) depth = 1;
+    static const char* const benchFENs[] = {
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+        "r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R w KQ - 3 9",
+        "2rr3k/pp3pp1/1nnqbN1p/3pN3/2pP4/2P3Q1/PPB4P/R4RK1 w - - 0 1",
+        "8/k7/3p4/p2P1p2/P2P1P2/8/8/K7 w - - 0 1",
+        "r2q1rk1/ppp2ppp/2n1bn2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 4 8",
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+        "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+        "r1b2rk1/2q1bppp/p2p1n2/np2p3/3PP3/2N2N2/PPB1QPPP/R1B2RK1 w - - 0 12",
+        "3r2k1/pp3ppp/2n1pn2/q7/3P4/P1PB1N2/2Q2PPP/R3R1K1 w - - 0 16",
+        "r2qkb1r/pp2nppp/2n1p3/1B1pP3/3P4/2N2N2/PPP2PPP/R1BQK2R w KQkq - 2 7",
+        "2r2rk1/1b2qppp/p2ppn2/1p6/3NPP2/2N1BQ2/PPP3PP/3R1RK1 w - - 0 15",
+        "r1bq1rk1/pppp1ppp/2n2n2/4p3/1b2P3/2N2N2/PPPP1PPP/R1BQKB1R w KQ - 4 5",
+        "4r1k1/p4ppp/1p6/8/2R5/1P3P2/P5PP/6K1 w - - 0 25",
+        "8/5pk1/R5p1/7p/4P3/2r2P2/6PK/8 w - - 0 36",
+        "8/8/4kpp1/3p1b2/p6P/2B5/6P1/6K1 b - - 0 47",
+        "1k1r4/pp1b1R2/3q2pp/4p3/2B5/4Q3/PPP2B2/2K5 b - - 0 1",
+        "r3r1k1/ppqb1ppp/8/4p1NQ/8/2N5/PP3PPP/R3R1K1 w - - 0 18",
+        "r1b1kb1r/pppp1ppp/5q2/4n3/3KP3/2N3PN/PPP4P/R1BQ1B1R b kq - 0 1",
+        "5rk1/pp4pp/4p3/2R3Q1/3n4/2q4r/P1P2PPP/5RK1 b - - 0 22",
+        "3rr1k1/1p3pp1/p1nbpn1p/q7/3PP3/2N2N2/PPB2PPP/R2QR1K1 w - - 0 15",
+        "8/1p3pkp/p1b3p1/3p4/3P4/1P2P3/P3BPPP/6K1 w - - 0 30",
+        "r4rk1/pp1n1ppp/2p1pn2/q7/1bPP4/2N2NP1/PP2PPBP/R2Q1RK1 w - - 0 10",
+        "2r3k1/5ppp/p3p3/1p1n4/3P4/P3PN2/1P3PPP/2R3K1 w - - 0 22",
+        "6k1/5p1p/4p1p1/3pP3/3P4/4K1P1/5P1P/8 w - - 0 40"
+    };
+    constexpr int numFens = sizeof(benchFENs) / sizeof(benchFENs[0]);
+
+    int prevThreads = ThreadPool::getThreadCount();
+    int prevHash = options.hashMB;
+    bool prevBook = options.ownBook;
+
+    ThreadPool::setThreadCount(1);
+    Search::setTTSize(64);
+    Search::clearTT();
+    options.ownBook = false;
+
+    Board board;
+    long long totalNodes = 0;
+    long long t0 = Search::nowMs();
+
+    for (int i = 0; i < numFens; ++i) {
+        board.loadFEN(benchFENs[i]);
+        Search::SearchLimits limits;
+        limits.depth = depth;
+        limits.startTime = Search::nowMs();
+        Search::getBestMove(board, limits);
+        totalNodes += ThreadPool::getTotalNodes();
+    }
+
+    long long elapsed = Search::nowMs() - t0;
+    long long nps = elapsed > 0 ? (totalNodes * 1000 / elapsed) : (totalNodes * 1000);
+    std::cout << "info string bench depth " << depth << " positions " << numFens
+              << " time " << elapsed << " ms\n";
+    std::cout << totalNodes << " nodes " << nps << " nps\n";
+    std::cout.flush();
+
+    options.ownBook = prevBook;
+    if (prevHash != 64) Search::setTTSize(prevHash);
+    if (prevThreads != 1) ThreadPool::setThreadCount(prevThreads);
 }
 
 void handleCommand(const std::string& line, Board& board, bool& running) {
@@ -202,6 +271,10 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
             std::cout << "bestmove 0000\n";
         }
         std::cout.flush();
+    } else if (command == "bench") {
+        int depth = 10;
+        iss >> depth;
+        runBench(depth);
     } else if (command == "perft") {
         int depth = 1;
         iss >> depth;

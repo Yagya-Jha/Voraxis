@@ -108,10 +108,9 @@ bool inCheck(const Board& board, int color) {
     return isSquareAttacked(board, kingSq, color ^ 1);
 }
 
-std::vector<Move> generateLegalMoves(Board& board, MoveGenType type) {
-    initAttackTables();
-    std::vector<Move> pseudoMoves;
-    pseudoMoves.reserve(type == GEN_CAPTURES ? 16 : 64);
+void generatePseudoMoves(const Board& board, MoveList& pseudoMoves, MoveGenType type) {
+    if (!tablesInitialized) initAttackTables();
+    pseudoMoves.clear();
 
     int side = board.sideToMove;
     int enemyColor = side ^ 1;
@@ -330,14 +329,12 @@ std::vector<Move> generateLegalMoves(Board& board, MoveGenType type) {
 
         if (genQuiets && !inCheck(board, side)) {
             if (side == WHITE) {
-
                 if ((board.castlingRights & WHITE_OO) &&
                     board.pieceOnSq[F1] == NO_PIECE && board.pieceOnSq[G1] == NO_PIECE &&
                     board.pieceOnSq[H1] == W_ROOK &&
                     !isSquareAttacked(board, F1, BLACK) && !isSquareAttacked(board, G1, BLACK)) {
                     pseudoMoves.emplace_back(E1, G1, W_KING, NO_PIECE, NO_PIECE, true);
                 }
-
                 if ((board.castlingRights & WHITE_OOO) &&
                     board.pieceOnSq[D1] == NO_PIECE && board.pieceOnSq[C1] == NO_PIECE && board.pieceOnSq[B1] == NO_PIECE &&
                     board.pieceOnSq[A1] == W_ROOK &&
@@ -345,14 +342,12 @@ std::vector<Move> generateLegalMoves(Board& board, MoveGenType type) {
                     pseudoMoves.emplace_back(E1, C1, W_KING, NO_PIECE, NO_PIECE, true);
                 }
             } else {
-
                 if ((board.castlingRights & BLACK_OO) &&
                     board.pieceOnSq[F8] == NO_PIECE && board.pieceOnSq[G8] == NO_PIECE &&
                     board.pieceOnSq[H8] == B_ROOK &&
                     !isSquareAttacked(board, F8, WHITE) && !isSquareAttacked(board, G8, WHITE)) {
                     pseudoMoves.emplace_back(E8, G8, B_KING, NO_PIECE, NO_PIECE, true);
                 }
-
                 if ((board.castlingRights & BLACK_OOO) &&
                     board.pieceOnSq[D8] == NO_PIECE && board.pieceOnSq[C8] == NO_PIECE && board.pieceOnSq[B8] == NO_PIECE &&
                     board.pieceOnSq[A8] == B_ROOK &&
@@ -362,28 +357,41 @@ std::vector<Move> generateLegalMoves(Board& board, MoveGenType type) {
             }
         }
     }
+}
 
-    std::vector<Move> legalMoves;
-    legalMoves.reserve(pseudoMoves.size());
-    for (const auto& m : pseudoMoves) {
+void generateLegalMoves(Board& board, MoveList& legalMoves, MoveGenType type) {
+    MoveList pseudoMoves;
+    generatePseudoMoves(board, pseudoMoves, type);
+    legalMoves.clear();
+    int side = board.sideToMove;
+    for (int i = 0; i < pseudoMoves.count; ++i) {
+        const Move& m = pseudoMoves.moves[i];
         board.applyMove(m);
         if (!inCheck(board, side)) {
             legalMoves.push_back(m);
         }
         board.undoMove(m);
     }
+}
 
-    return legalMoves;
+std::vector<Move> generateLegalMoves(Board& board, MoveGenType type) {
+    MoveList legalMoves;
+    generateLegalMoves(board, legalMoves, type);
+    return std::vector<Move>(legalMoves.begin(), legalMoves.end());
 }
 
 bool isCheckmate(Board& board) {
     if (!inCheck(board, board.getSideToMove())) return false;
-    return generateLegalMoves(board).empty();
+    MoveList moves;
+    generateLegalMoves(board, moves);
+    return moves.empty();
 }
 
 bool isStalemate(Board& board) {
     if (inCheck(board, board.getSideToMove())) return false;
-    return generateLegalMoves(board).empty();
+    MoveList moves;
+    generateLegalMoves(board, moves);
+    return moves.empty();
 }
 
 bool isDraw(Board& board) {
@@ -396,14 +404,15 @@ bool isDraw(Board& board) {
 uint64_t perft(Board& board, int depth) {
     if (depth == 0) return 1ULL;
 
-    std::vector<Move> moves = generateLegalMoves(board);
-    if (depth == 1) return moves.size();
+    MoveList moves;
+    generateLegalMoves(board, moves);
+    if (depth == 1) return static_cast<uint64_t>(moves.count);
 
     uint64_t nodes = 0;
-    for (const auto& m : moves) {
-        board.applyMove(m);
+    for (int i = 0; i < moves.count; ++i) {
+        board.applyMove(moves.moves[i]);
         nodes += perft(board, depth - 1);
-        board.undoMove(m);
+        board.undoMove(moves.moves[i]);
     }
     return nodes;
 }

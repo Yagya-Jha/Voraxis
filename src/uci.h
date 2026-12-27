@@ -20,6 +20,7 @@ extern UCIOptions options;
 
 void loop();
 void handleCommand(const std::string& line, Board& board, bool& running);
+void runBench(int depth = 10);
 
 }
 }
