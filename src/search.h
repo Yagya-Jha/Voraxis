@@ -94,7 +94,7 @@ void storeTT(uint64_t key, int depth, int score, TTFlag flag, Move bestMove, int
 void clearTT();
 void setTTSize(size_t mbSize);
 int getHashFull();
-std::vector<Move> extractPV(Board board, int depth);
+std::vector<Move> extractPV(const Board& rootBoard, int depth);
 
 struct alignas(64) SearchWorker {
     int threadId = 0;

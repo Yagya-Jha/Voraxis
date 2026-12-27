@@ -1,4 +1,5 @@
 #include "board.h"
+#include <cassert>
 #include <sstream>
 #include <cctype>
 #include <algorithm>
@@ -126,8 +127,8 @@ void Board::clear() {
     fullmoveNumber = 1;
     zobristKey = 0ULL;
     pawnKey = 0ULL;
-    history.clear();
-    repetitionHistory.clear();
+    historyCount = 0;
+    repCount = 0;
 }
 
 void Board::placePiece(int piece, int sq) {
@@ -186,8 +187,6 @@ uint64_t Board::computePawnKey() const {
 
 bool Board::loadFEN(const std::string& fen) {
     clear();
-    if (history.capacity() < 256) history.reserve(256);
-    if (repetitionHistory.capacity() < 256) repetitionHistory.reserve(256);
     std::istringstream iss(fen);
     std::string piecePlacement, side, castling, ep;
     int halfmove = 0, fullmove = 1;
@@ -255,7 +254,7 @@ bool Board::loadFEN(const std::string& fen) {
 
     zobristKey = computeZobrist();
     pawnKey = computePawnKey();
-    repetitionHistory.push_back(zobristKey);
+    repetitionHistory[repCount++] = zobristKey;
     return true;
 }
 
@@ -346,16 +345,18 @@ int Board::getKingSquare(int color) const {
 }
 
 void Board::applyMove(const Move& move) {
-    UndoInfo undo;
-    undo.move = move;
-    undo.capturedPiece = move.captured;
-    undo.castlingRights = castlingRights;
-    undo.epSquare = epSquare;
-    undo.halfmoveClock = halfmoveClock;
-    undo.pliesFromNull = pliesFromNull;
-    undo.zobristKey = zobristKey;
-    undo.pawnKey = pawnKey;
-    history.push_back(undo);
+    assert(historyCount < MAX_GAME_PLY && repCount < MAX_GAME_PLY);
+    if (historyCount < MAX_GAME_PLY) {
+        UndoInfo& undo = history[historyCount++];
+        undo.move = move;
+        undo.capturedPiece = move.captured;
+        undo.castlingRights = castlingRights;
+        undo.epSquare = static_cast<int8_t>(epSquare);
+        undo.halfmoveClock = static_cast<int16_t>(halfmoveClock);
+        undo.pliesFromNull = static_cast<int16_t>(pliesFromNull);
+        undo.zobristKey = zobristKey;
+        undo.pawnKey = pawnKey;
+    }
 
     zobristKey ^= zobristCastling[castlingRights];
     zobristKey ^= zobristEP[(epSquare != SQ_NONE) ? epSquare : 64];
@@ -427,14 +428,15 @@ void Board::applyMove(const Move& move) {
     zobristKey ^= zobristSide;
     zobristKey ^= zobristCastling[castlingRights];
     zobristKey ^= zobristEP[(epSquare != SQ_NONE) ? epSquare : 64];
-    repetitionHistory.push_back(zobristKey);
+    if (repCount < MAX_GAME_PLY) {
+        repetitionHistory[repCount++] = zobristKey;
+    }
 }
 
 void Board::undoMove(const Move& move) {
-    if (history.empty()) return;
-    const UndoInfo undo = history.back();
-    history.pop_back();
-    repetitionHistory.pop_back();
+    if (historyCount <= 0) return;
+    const UndoInfo& undo = history[--historyCount];
+    if (repCount > 0) --repCount;
 
     if (sideToMove == WHITE) {
         fullmoveNumber--;
@@ -483,16 +485,18 @@ void Board::undoMove(const Move& move) {
 }
 
 void Board::makeNullMove() {
-    UndoInfo undo;
-    undo.move = Move();
-    undo.capturedPiece = NO_PIECE;
-    undo.castlingRights = castlingRights;
-    undo.epSquare = epSquare;
-    undo.halfmoveClock = halfmoveClock;
-    undo.pliesFromNull = pliesFromNull;
-    undo.zobristKey = zobristKey;
-    undo.pawnKey = pawnKey;
-    history.push_back(undo);
+    assert(historyCount < MAX_GAME_PLY && repCount < MAX_GAME_PLY);
+    if (historyCount < MAX_GAME_PLY) {
+        UndoInfo& undo = history[historyCount++];
+        undo.move = Move();
+        undo.capturedPiece = NO_PIECE;
+        undo.castlingRights = castlingRights;
+        undo.epSquare = static_cast<int8_t>(epSquare);
+        undo.halfmoveClock = static_cast<int16_t>(halfmoveClock);
+        undo.pliesFromNull = static_cast<int16_t>(pliesFromNull);
+        undo.zobristKey = zobristKey;
+        undo.pawnKey = pawnKey;
+    }
 
     zobristKey ^= zobristEP[(epSquare != SQ_NONE) ? epSquare : 64];
     epSquare = SQ_NONE;
@@ -500,14 +504,15 @@ void Board::makeNullMove() {
     pliesFromNull = 0;
     sideToMove ^= 1;
     zobristKey ^= zobristSide;
-    repetitionHistory.push_back(zobristKey);
+    if (repCount < MAX_GAME_PLY) {
+        repetitionHistory[repCount++] = zobristKey;
+    }
 }
 
 void Board::undoNullMove() {
-    if (history.empty()) return;
-    const UndoInfo undo = history.back();
-    history.pop_back();
-    repetitionHistory.pop_back();
+    if (historyCount <= 0) return;
+    const UndoInfo& undo = history[--historyCount];
+    if (repCount > 0) --repCount;
 
     sideToMove ^= 1;
     epSquare = undo.epSquare;
@@ -527,7 +532,7 @@ bool Board::hasNonPawnMaterial(int color) const {
 }
 
 bool Board::isRepetition(int ply) const {
-    int sz = static_cast<int>(repetitionHistory.size());
+    int sz = repCount;
     int limit = std::min(sz - 1, std::min(halfmoveClock, pliesFromNull));
     int count = 0;
     for (int i = 2; i <= limit; i += 2) {

@@ -2,6 +2,7 @@
 #define MOVEGEN_H
 
 #include "board.h"
+#include "magic.h"
 #include <utility>
 #include <vector>
 
@@ -30,14 +31,20 @@ struct MoveList {
     const Move* end() const { return moves + count; }
 };
 
+extern uint64_t pawnAttacks[2][64];
+extern uint64_t knightAttacks[64];
+extern uint64_t kingAttacks[64];
+extern uint64_t betweenBB[64][64];
+extern uint64_t lineBB[64][64];
+
 void initAttackTables();
 
-uint64_t getPawnAttacks(int color, int sq);
-uint64_t getKnightAttacks(int sq);
-uint64_t getKingAttacks(int sq);
-uint64_t getBishopAttacks(int sq, uint64_t occ);
-uint64_t getRookAttacks(int sq, uint64_t occ);
-uint64_t getQueenAttacks(int sq, uint64_t occ);
+inline uint64_t getPawnAttacks(int color, int sq) { return pawnAttacks[color][sq]; }
+inline uint64_t getKnightAttacks(int sq) { return knightAttacks[sq]; }
+inline uint64_t getKingAttacks(int sq) { return kingAttacks[sq]; }
+inline uint64_t getBishopAttacks(int sq, uint64_t occ) { return Magic::getBishopAttacks(sq, occ); }
+inline uint64_t getRookAttacks(int sq, uint64_t occ) { return Magic::getRookAttacks(sq, occ); }
+inline uint64_t getQueenAttacks(int sq, uint64_t occ) { return Magic::getQueenAttacks(sq, occ); }
 
 bool isSquareAttacked(const Board& board, int sq, int attackerColor);
 bool inCheck(const Board& board, int color);

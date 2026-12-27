@@ -53,11 +53,11 @@ enum CastlingRights {
 };
 
 struct Move {
-    int from = SQ_NONE;
-    int to = SQ_NONE;
-    int piece = NO_PIECE;
-    int captured = NO_PIECE;
-    int promotion = NO_PIECE;
+    int8_t from = SQ_NONE;
+    int8_t to = SQ_NONE;
+    int8_t piece = NO_PIECE;
+    int8_t captured = NO_PIECE;
+    int8_t promotion = NO_PIECE;
     bool isCastling = false;
     bool isEnPassant = false;
     bool isDoublePawnPush = false;
@@ -65,8 +65,14 @@ struct Move {
     Move() = default;
     Move(int f, int t, int p, int cap = NO_PIECE, int prom = NO_PIECE,
          bool castle = false, bool ep = false, bool dpp = false)
-        : from(f), to(t), piece(p), captured(cap), promotion(prom),
-          isCastling(castle), isEnPassant(ep), isDoublePawnPush(dpp) {}
+        : from(static_cast<int8_t>(f)),
+          to(static_cast<int8_t>(t)),
+          piece(static_cast<int8_t>(p)),
+          captured(static_cast<int8_t>(cap)),
+          promotion(static_cast<int8_t>(prom)),
+          isCastling(castle),
+          isEnPassant(ep),
+          isDoublePawnPush(dpp) {}
 
     bool operator==(const Move& other) const {
         return from == other.from && to == other.to && promotion == other.promotion;
@@ -78,17 +84,22 @@ struct Move {
     std::string toUCI() const;
     static Move fromUCI(const std::string& uciStr, const class Board& board);
 };
+static_assert(sizeof(Move) == 8, "Move must be 8 bytes");
 
 struct UndoInfo {
     Move move;
-    int capturedPiece = NO_PIECE;
+    int8_t capturedPiece = NO_PIECE;
     uint8_t castlingRights = 0;
-    int epSquare = SQ_NONE;
-    int halfmoveClock = 0;
-    int pliesFromNull = 0;
+    int8_t epSquare = SQ_NONE;
+    int8_t reserved = 0;
+    int16_t halfmoveClock = 0;
+    int16_t pliesFromNull = 0;
     uint64_t zobristKey = 0ULL;
     uint64_t pawnKey = 0ULL;
 };
+static_assert(sizeof(UndoInfo) == 32, "UndoInfo must be 32 bytes");
+
+constexpr int MAX_GAME_PLY = 1024;
 
 class Board {
 public:
@@ -105,8 +116,10 @@ public:
     uint64_t zobristKey = 0ULL;
     uint64_t pawnKey = 0ULL;
 
-    std::vector<UndoInfo> history;
-    std::vector<uint64_t> repetitionHistory;
+    UndoInfo history[MAX_GAME_PLY];
+    int historyCount = 0;
+    uint64_t repetitionHistory[MAX_GAME_PLY];
+    int repCount = 0;
 
     Board();
     void reset();

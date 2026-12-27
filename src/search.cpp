@@ -422,7 +422,8 @@ bool isLegalMove(Board& b, const Move& m) {
     return legal;
 }
 
-std::vector<Move> extractPV(Board board, int depth) {
+std::vector<Move> extractPV(const Board& rootBoard, int depth) {
+    Board board = rootBoard;
     std::vector<Move> pv;
     std::vector<uint64_t> seen;
     for (int i = 0; i < depth && i < 64; ++i) {

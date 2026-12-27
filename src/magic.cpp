@@ -4,12 +4,8 @@
 namespace Voraxis {
 namespace Magic {
 
-static uint64_t bishopMasks[64];
-static uint64_t rookMasks[64];
-static int bishopShifts[64];
-static int rookShifts[64];
-static unsigned int bishopOffsets[64];
-static unsigned int rookOffsets[64];
+MagicEntry bishopMagics[64];
+MagicEntry rookMagics[64];
 
 static uint64_t bishopTable[5248];
 static uint64_t rookTable[102400];
@@ -60,59 +56,43 @@ void initMagicTables() {
 
     unsigned int bOffset = 0;
     for (int sq = 0; sq < 64; ++sq) {
-        bishopMasks[sq] = computeBishopMask(sq);
-        int bits = __builtin_popcountll(bishopMasks[sq]);
-        bishopShifts[sq] = 64 - bits;
-        bishopOffsets[sq] = bOffset;
+        uint64_t mask = computeBishopMask(sq);
+        int bits = __builtin_popcountll(mask);
+        int shift = 64 - bits;
+        uint64_t* base = &bishopTable[bOffset];
 
-        uint64_t mask = bishopMasks[sq];
+        bishopMagics[sq] = {base, mask, BISHOP_MAGICS[sq], shift};
+
         uint64_t current = 0ULL;
         do {
-            unsigned int idx = (unsigned int)((current * BISHOP_MAGICS[sq]) >> bishopShifts[sq]);
-            bishopTable[bOffset + idx] = computeBishopAttacksSlow(sq, current);
+            unsigned int idx = static_cast<unsigned int>((current * BISHOP_MAGICS[sq]) >> shift);
+            base[idx] = computeBishopAttacksSlow(sq, current);
             current = (current - mask) & mask;
         } while (current);
 
-        bOffset += (1 << bits);
+        bOffset += (1u << bits);
     }
 
     unsigned int rOffset = 0;
     for (int sq = 0; sq < 64; ++sq) {
-        rookMasks[sq] = computeRookMask(sq);
-        int bits = __builtin_popcountll(rookMasks[sq]);
-        rookShifts[sq] = 64 - bits;
-        rookOffsets[sq] = rOffset;
+        uint64_t mask = computeRookMask(sq);
+        int bits = __builtin_popcountll(mask);
+        int shift = 64 - bits;
+        uint64_t* base = &rookTable[rOffset];
 
-        uint64_t mask = rookMasks[sq];
+        rookMagics[sq] = {base, mask, ROOK_MAGICS[sq], shift};
+
         uint64_t current = 0ULL;
         do {
-            unsigned int idx = (unsigned int)((current * ROOK_MAGICS[sq]) >> rookShifts[sq]);
-            rookTable[rOffset + idx] = computeRookAttacksSlow(sq, current);
+            unsigned int idx = static_cast<unsigned int>((current * ROOK_MAGICS[sq]) >> shift);
+            base[idx] = computeRookAttacksSlow(sq, current);
             current = (current - mask) & mask;
         } while (current);
 
-        rOffset += (1 << bits);
+        rOffset += (1u << bits);
     }
 
     tablesInitialized = true;
-}
-
-uint64_t getBishopAttacks(int sq, uint64_t occ) {
-    if (!tablesInitialized) initMagicTables();
-    uint64_t blockers = occ & bishopMasks[sq];
-    unsigned int idx = (unsigned int)((blockers * BISHOP_MAGICS[sq]) >> bishopShifts[sq]);
-    return bishopTable[bishopOffsets[sq] + idx];
-}
-
-uint64_t getRookAttacks(int sq, uint64_t occ) {
-    if (!tablesInitialized) initMagicTables();
-    uint64_t blockers = occ & rookMasks[sq];
-    unsigned int idx = (unsigned int)((blockers * ROOK_MAGICS[sq]) >> rookShifts[sq]);
-    return rookTable[rookOffsets[sq] + idx];
-}
-
-uint64_t getQueenAttacks(int sq, uint64_t occ) {
-    return getBishopAttacks(sq, occ) | getRookAttacks(sq, occ);
 }
 
 }

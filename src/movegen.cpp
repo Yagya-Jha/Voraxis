@@ -7,9 +7,11 @@
 namespace Voraxis {
 namespace Movegen {
 
-static uint64_t pawnAttacks[2][64];
-static uint64_t knightAttacks[64];
-static uint64_t kingAttacks[64];
+uint64_t pawnAttacks[2][64];
+uint64_t knightAttacks[64];
+uint64_t kingAttacks[64];
+uint64_t betweenBB[64][64];
+uint64_t lineBB[64][64];
 static bool tablesInitialized = false;
 
 void initAttackTables() {
@@ -55,57 +57,87 @@ void initAttackTables() {
     }
 
     Magic::initMagicTables();
+
+    for (int s1 = 0; s1 < 64; ++s1) {
+        for (int s2 = 0; s2 < 64; ++s2) {
+            betweenBB[s1][s2] = 0ULL;
+            lineBB[s1][s2] = 0ULL;
+            if (s1 == s2) continue;
+            uint64_t b1 = getBishopAttacks(s1, 0ULL);
+            if (b1 & (1ULL << s2)) {
+                uint64_t b2 = getBishopAttacks(s2, 0ULL);
+                lineBB[s1][s2] = (b1 & b2) | (1ULL << s1) | (1ULL << s2);
+                betweenBB[s1][s2] = getBishopAttacks(s1, 1ULL << s2) & getBishopAttacks(s2, 1ULL << s1);
+            } else {
+                uint64_t r1 = getRookAttacks(s1, 0ULL);
+                if (r1 & (1ULL << s2)) {
+                    uint64_t r2 = getRookAttacks(s2, 0ULL);
+                    lineBB[s1][s2] = (r1 & r2) | (1ULL << s1) | (1ULL << s2);
+                    betweenBB[s1][s2] = getRookAttacks(s1, 1ULL << s2) & getRookAttacks(s2, 1ULL << s1);
+                }
+            }
+        }
+    }
+
     tablesInitialized = true;
 }
 
-uint64_t getPawnAttacks(int color, int sq) {
-    if (!tablesInitialized) initAttackTables();
-    return pawnAttacks[color][sq];
-}
-
-uint64_t getKnightAttacks(int sq) {
-    if (!tablesInitialized) initAttackTables();
-    return knightAttacks[sq];
-}
-
-uint64_t getKingAttacks(int sq) {
-    if (!tablesInitialized) initAttackTables();
-    return kingAttacks[sq];
-}
-
-uint64_t getBishopAttacks(int sq, uint64_t occ) {
-    return Magic::getBishopAttacks(sq, occ);
-}
-
-uint64_t getRookAttacks(int sq, uint64_t occ) {
-    return Magic::getRookAttacks(sq, occ);
-}
-
-uint64_t getQueenAttacks(int sq, uint64_t occ) {
-    return Magic::getQueenAttacks(sq, occ);
-}
-
-bool isSquareAttacked(const Board& board, int sq, int attackerColor) {
+static inline bool isSquareAttackedOcc(const Board& board, int sq, int attackerColor, uint64_t occ) {
     if (attackerColor == WHITE) {
         if (pawnAttacks[BLACK][sq] & board.pieceBB[W_PAWN]) return true;
         if (knightAttacks[sq] & board.pieceBB[W_KNIGHT]) return true;
         if (kingAttacks[sq] & board.pieceBB[W_KING]) return true;
-        if (getBishopAttacks(sq, board.occBB[BOTH]) & (board.pieceBB[W_BISHOP] | board.pieceBB[W_QUEEN])) return true;
-        if (getRookAttacks(sq, board.occBB[BOTH]) & (board.pieceBB[W_ROOK] | board.pieceBB[W_QUEEN])) return true;
+        if (getBishopAttacks(sq, occ) & (board.pieceBB[W_BISHOP] | board.pieceBB[W_QUEEN])) return true;
+        if (getRookAttacks(sq, occ) & (board.pieceBB[W_ROOK] | board.pieceBB[W_QUEEN])) return true;
     } else {
         if (pawnAttacks[WHITE][sq] & board.pieceBB[B_PAWN]) return true;
         if (knightAttacks[sq] & board.pieceBB[B_KNIGHT]) return true;
         if (kingAttacks[sq] & board.pieceBB[B_KING]) return true;
-        if (getBishopAttacks(sq, board.occBB[BOTH]) & (board.pieceBB[B_BISHOP] | board.pieceBB[B_QUEEN])) return true;
-        if (getRookAttacks(sq, board.occBB[BOTH]) & (board.pieceBB[B_ROOK] | board.pieceBB[B_QUEEN])) return true;
+        if (getBishopAttacks(sq, occ) & (board.pieceBB[B_BISHOP] | board.pieceBB[B_QUEEN])) return true;
+        if (getRookAttacks(sq, occ) & (board.pieceBB[B_ROOK] | board.pieceBB[B_QUEEN])) return true;
     }
     return false;
+}
+
+bool isSquareAttacked(const Board& board, int sq, int attackerColor) {
+    return isSquareAttackedOcc(board, sq, attackerColor, board.occBB[BOTH]);
 }
 
 bool inCheck(const Board& board, int color) {
     int kingSq = board.getKingSquare(color);
     if (kingSq == SQ_NONE) return false;
-    return isSquareAttacked(board, kingSq, color ^ 1);
+    return isSquareAttackedOcc(board, kingSq, color ^ 1, board.occBB[BOTH]);
+}
+
+static inline uint64_t computeCheckersAndPins(const Board& board, int kingSq, int side, uint64_t& checkers) {
+    int enemy = side ^ 1;
+    uint64_t occ = board.occBB[BOTH];
+    uint64_t ownOcc = board.occBB[side];
+    uint64_t enemyOcc = board.occBB[enemy];
+
+    uint64_t enemyPawns   = board.pieceBB[(enemy == WHITE) ? W_PAWN   : B_PAWN];
+    uint64_t enemyKnights = board.pieceBB[(enemy == WHITE) ? W_KNIGHT : B_KNIGHT];
+    uint64_t enemyDiag    = board.pieceBB[(enemy == WHITE) ? W_BISHOP : B_BISHOP] | board.pieceBB[(enemy == WHITE) ? W_QUEEN : B_QUEEN];
+    uint64_t enemyOrth    = board.pieceBB[(enemy == WHITE) ? W_ROOK   : B_ROOK]   | board.pieceBB[(enemy == WHITE) ? W_QUEEN : B_QUEEN];
+
+    checkers = (pawnAttacks[side][kingSq] & enemyPawns)
+             | (knightAttacks[kingSq] & enemyKnights)
+             | (getBishopAttacks(kingSq, occ) & enemyDiag)
+             | (getRookAttacks(kingSq, occ) & enemyOrth);
+
+    uint64_t pinners = (getBishopAttacks(kingSq, enemyOcc) & enemyDiag)
+                     | (getRookAttacks(kingSq, enemyOcc) & enemyOrth);
+
+    uint64_t pinned = 0ULL;
+    while (pinners) {
+        int pSq = __builtin_ctzll(pinners);
+        pinners &= pinners - 1;
+        uint64_t b = betweenBB[kingSq][pSq] & ownOcc;
+        if (b && (b & (b - 1)) == 0) {
+            pinned |= b;
+        }
+    }
+    return pinned;
 }
 
 bool givesCheck(const Board& board, const Move& move) {
@@ -184,7 +216,6 @@ bool givesCheck(const Board& board, const Move& move) {
 }
 
 void generatePseudoMoves(const Board& board, MoveList& pseudoMoves, MoveGenType type) {
-    if (!tablesInitialized) initAttackTables();
     pseudoMoves.clear();
 
     int side = board.sideToMove;
@@ -435,17 +466,318 @@ void generatePseudoMoves(const Board& board, MoveList& pseudoMoves, MoveGenType 
 }
 
 void generateLegalMoves(Board& board, MoveList& legalMoves, MoveGenType type) {
-    MoveList pseudoMoves;
-    generatePseudoMoves(board, pseudoMoves, type);
     legalMoves.clear();
     int side = board.sideToMove;
-    for (int i = 0; i < pseudoMoves.count; ++i) {
-        const Move& m = pseudoMoves.moves[i];
+    int enemy = side ^ 1;
+    int kingSq = board.getKingSquare(side);
+
+    if (kingSq == SQ_NONE) {
+        MoveList pseudoMoves;
+        generatePseudoMoves(board, pseudoMoves, type);
+        for (int i = 0; i < pseudoMoves.count; ++i) {
+            const Move& m = pseudoMoves.moves[i];
+            board.applyMove(m);
+            if (!inCheck(board, side)) {
+                legalMoves.push_back(m);
+            }
+            board.undoMove(m);
+        }
+        return;
+    }
+
+    bool genCaptures = (type == GEN_ALL || type == GEN_CAPTURES);
+    bool genQuiets = (type == GEN_ALL || type == GEN_QUIETS);
+    uint64_t occ = board.occBB[BOTH];
+    uint64_t occNoKing = occ ^ (1ULL << kingSq);
+
+    uint64_t targetMask = 0ULL;
+    if (genCaptures && genQuiets) {
+        targetMask = ~board.occBB[side];
+    } else if (genCaptures) {
+        targetMask = board.occBB[enemy];
+    } else {
+        targetMask = ~occ;
+    }
+
+    uint64_t checkers = 0ULL;
+    uint64_t pinnedBB = computeCheckersAndPins(board, kingSq, side, checkers);
+    bool singleCheck = false;
+    uint64_t evasionMask = ~0ULL;
+
+    if (checkers) {
+        if (checkers & (checkers - 1)) {
+            int kingPiece = (side == WHITE) ? W_KING : B_KING;
+            uint64_t targets = kingAttacks[kingSq] & targetMask;
+            while (targets) {
+                int toSq = __builtin_ctzll(targets);
+                targets &= targets - 1;
+                if (!isSquareAttackedOcc(board, toSq, enemy, occNoKing)) {
+                    legalMoves.emplace_back(kingSq, toSq, kingPiece, board.pieceOnSq[toSq]);
+                }
+            }
+            return;
+        }
+        singleCheck = true;
+        int checkerSq = __builtin_ctzll(checkers);
+        evasionMask = checkers | betweenBB[kingSq][checkerSq];
+    }
+
+    auto tryAddEP = [&](int from, int to, int pawnPiece, int capPawn) {
+        Move m(from, to, pawnPiece, capPawn, NO_PIECE, false, true, false);
         board.applyMove(m);
         if (!inCheck(board, side)) {
             legalMoves.push_back(m);
         }
         board.undoMove(m);
+    };
+
+    if (side == WHITE) {
+        uint64_t pawns = board.pieceBB[W_PAWN];
+        while (pawns) {
+            int sq = __builtin_ctzll(pawns);
+            pawns &= pawns - 1;
+            int f = squareFile(sq);
+            int r = squareRank(sq);
+            uint64_t pinRay = (pinnedBB & (1ULL << sq)) ? lineBB[kingSq][sq] : ~0ULL;
+
+            int singleSq = sq + 8;
+            if (board.pieceOnSq[singleSq] == NO_PIECE) {
+                uint64_t singleBit = 1ULL << singleSq;
+                if (r == 6) {
+                    if (genCaptures && (evasionMask & singleBit) && (pinRay & singleBit)) {
+                        legalMoves.emplace_back(sq, singleSq, W_PAWN, NO_PIECE, W_QUEEN);
+                        legalMoves.emplace_back(sq, singleSq, W_PAWN, NO_PIECE, W_ROOK);
+                        legalMoves.emplace_back(sq, singleSq, W_PAWN, NO_PIECE, W_BISHOP);
+                        legalMoves.emplace_back(sq, singleSq, W_PAWN, NO_PIECE, W_KNIGHT);
+                    }
+                } else if (genQuiets) {
+                    if ((evasionMask & singleBit) && (pinRay & singleBit)) {
+                        legalMoves.emplace_back(sq, singleSq, W_PAWN);
+                    }
+                    if (r == 1) {
+                        int doubleSq = sq + 16;
+                        uint64_t doubleBit = 1ULL << doubleSq;
+                        if (board.pieceOnSq[doubleSq] == NO_PIECE &&
+                            (evasionMask & doubleBit) && (pinRay & doubleBit)) {
+                            legalMoves.emplace_back(sq, doubleSq, W_PAWN, NO_PIECE, NO_PIECE, false, false, true);
+                        }
+                    }
+                }
+            }
+
+            if (genCaptures) {
+                if (f > 0) {
+                    int capSq = sq + 7;
+                    uint64_t capBit = 1ULL << capSq;
+                    int capPiece = board.pieceOnSq[capSq];
+                    if (capPiece != NO_PIECE && pieceColor(capPiece) == enemy) {
+                        if ((evasionMask & capBit) && (pinRay & capBit)) {
+                            if (r == 6) {
+                                legalMoves.emplace_back(sq, capSq, W_PAWN, capPiece, W_QUEEN);
+                                legalMoves.emplace_back(sq, capSq, W_PAWN, capPiece, W_ROOK);
+                                legalMoves.emplace_back(sq, capSq, W_PAWN, capPiece, W_BISHOP);
+                                legalMoves.emplace_back(sq, capSq, W_PAWN, capPiece, W_KNIGHT);
+                            } else {
+                                legalMoves.emplace_back(sq, capSq, W_PAWN, capPiece);
+                            }
+                        }
+                    } else if (capSq == board.epSquare) {
+                        tryAddEP(sq, capSq, W_PAWN, B_PAWN);
+                    }
+                }
+                if (f < 7) {
+                    int capSq = sq + 9;
+                    uint64_t capBit = 1ULL << capSq;
+                    int capPiece = board.pieceOnSq[capSq];
+                    if (capPiece != NO_PIECE && pieceColor(capPiece) == enemy) {
+                        if ((evasionMask & capBit) && (pinRay & capBit)) {
+                            if (r == 6) {
+                                legalMoves.emplace_back(sq, capSq, W_PAWN, capPiece, W_QUEEN);
+                                legalMoves.emplace_back(sq, capSq, W_PAWN, capPiece, W_ROOK);
+                                legalMoves.emplace_back(sq, capSq, W_PAWN, capPiece, W_BISHOP);
+                                legalMoves.emplace_back(sq, capSq, W_PAWN, capPiece, W_KNIGHT);
+                            } else {
+                                legalMoves.emplace_back(sq, capSq, W_PAWN, capPiece);
+                            }
+                        }
+                    } else if (capSq == board.epSquare) {
+                        tryAddEP(sq, capSq, W_PAWN, B_PAWN);
+                    }
+                }
+            }
+        }
+    } else {
+        uint64_t pawns = board.pieceBB[B_PAWN];
+        while (pawns) {
+            int sq = __builtin_ctzll(pawns);
+            pawns &= pawns - 1;
+            int f = squareFile(sq);
+            int r = squareRank(sq);
+            uint64_t pinRay = (pinnedBB & (1ULL << sq)) ? lineBB[kingSq][sq] : ~0ULL;
+
+            int singleSq = sq - 8;
+            if (board.pieceOnSq[singleSq] == NO_PIECE) {
+                uint64_t singleBit = 1ULL << singleSq;
+                if (r == 1) {
+                    if (genCaptures && (evasionMask & singleBit) && (pinRay & singleBit)) {
+                        legalMoves.emplace_back(sq, singleSq, B_PAWN, NO_PIECE, B_QUEEN);
+                        legalMoves.emplace_back(sq, singleSq, B_PAWN, NO_PIECE, B_ROOK);
+                        legalMoves.emplace_back(sq, singleSq, B_PAWN, NO_PIECE, B_BISHOP);
+                        legalMoves.emplace_back(sq, singleSq, B_PAWN, NO_PIECE, B_KNIGHT);
+                    }
+                } else if (genQuiets) {
+                    if ((evasionMask & singleBit) && (pinRay & singleBit)) {
+                        legalMoves.emplace_back(sq, singleSq, B_PAWN);
+                    }
+                    if (r == 6) {
+                        int doubleSq = sq - 16;
+                        uint64_t doubleBit = 1ULL << doubleSq;
+                        if (board.pieceOnSq[doubleSq] == NO_PIECE &&
+                            (evasionMask & doubleBit) && (pinRay & doubleBit)) {
+                            legalMoves.emplace_back(sq, doubleSq, B_PAWN, NO_PIECE, NO_PIECE, false, false, true);
+                        }
+                    }
+                }
+            }
+
+            if (genCaptures) {
+                if (f > 0) {
+                    int capSq = sq - 9;
+                    uint64_t capBit = 1ULL << capSq;
+                    int capPiece = board.pieceOnSq[capSq];
+                    if (capPiece != NO_PIECE && pieceColor(capPiece) == enemy) {
+                        if ((evasionMask & capBit) && (pinRay & capBit)) {
+                            if (r == 1) {
+                                legalMoves.emplace_back(sq, capSq, B_PAWN, capPiece, B_QUEEN);
+                                legalMoves.emplace_back(sq, capSq, B_PAWN, capPiece, B_ROOK);
+                                legalMoves.emplace_back(sq, capSq, B_PAWN, capPiece, B_BISHOP);
+                                legalMoves.emplace_back(sq, capSq, B_PAWN, capPiece, B_KNIGHT);
+                            } else {
+                                legalMoves.emplace_back(sq, capSq, B_PAWN, capPiece);
+                            }
+                        }
+                    } else if (capSq == board.epSquare) {
+                        tryAddEP(sq, capSq, B_PAWN, W_PAWN);
+                    }
+                }
+                if (f < 7) {
+                    int capSq = sq - 7;
+                    uint64_t capBit = 1ULL << capSq;
+                    int capPiece = board.pieceOnSq[capSq];
+                    if (capPiece != NO_PIECE && pieceColor(capPiece) == enemy) {
+                        if ((evasionMask & capBit) && (pinRay & capBit)) {
+                            if (r == 1) {
+                                legalMoves.emplace_back(sq, capSq, B_PAWN, capPiece, B_QUEEN);
+                                legalMoves.emplace_back(sq, capSq, B_PAWN, capPiece, B_ROOK);
+                                legalMoves.emplace_back(sq, capSq, B_PAWN, capPiece, B_BISHOP);
+                                legalMoves.emplace_back(sq, capSq, B_PAWN, capPiece, B_KNIGHT);
+                            } else {
+                                legalMoves.emplace_back(sq, capSq, B_PAWN, capPiece);
+                            }
+                        }
+                    } else if (capSq == board.epSquare) {
+                        tryAddEP(sq, capSq, B_PAWN, W_PAWN);
+                    }
+                }
+            }
+        }
+    }
+
+    uint64_t allowedTargets = targetMask & evasionMask;
+
+    int knightPiece = (side == WHITE) ? W_KNIGHT : B_KNIGHT;
+    uint64_t knights = board.pieceBB[knightPiece] & ~pinnedBB;
+    while (knights) {
+        int sq = __builtin_ctzll(knights);
+        knights &= knights - 1;
+        uint64_t targets = knightAttacks[sq] & allowedTargets;
+        while (targets) {
+            int toSq = __builtin_ctzll(targets);
+            targets &= targets - 1;
+            legalMoves.emplace_back(sq, toSq, knightPiece, board.pieceOnSq[toSq]);
+        }
+    }
+
+    int bishopPiece = (side == WHITE) ? W_BISHOP : B_BISHOP;
+    uint64_t bishops = board.pieceBB[bishopPiece];
+    while (bishops) {
+        int sq = __builtin_ctzll(bishops);
+        bishops &= bishops - 1;
+        uint64_t pinRay = (pinnedBB & (1ULL << sq)) ? lineBB[kingSq][sq] : ~0ULL;
+        uint64_t targets = getBishopAttacks(sq, occ) & allowedTargets & pinRay;
+        while (targets) {
+            int toSq = __builtin_ctzll(targets);
+            targets &= targets - 1;
+            legalMoves.emplace_back(sq, toSq, bishopPiece, board.pieceOnSq[toSq]);
+        }
+    }
+
+    int rookPiece = (side == WHITE) ? W_ROOK : B_ROOK;
+    uint64_t rooks = board.pieceBB[rookPiece];
+    while (rooks) {
+        int sq = __builtin_ctzll(rooks);
+        rooks &= rooks - 1;
+        uint64_t pinRay = (pinnedBB & (1ULL << sq)) ? lineBB[kingSq][sq] : ~0ULL;
+        uint64_t targets = getRookAttacks(sq, occ) & allowedTargets & pinRay;
+        while (targets) {
+            int toSq = __builtin_ctzll(targets);
+            targets &= targets - 1;
+            legalMoves.emplace_back(sq, toSq, rookPiece, board.pieceOnSq[toSq]);
+        }
+    }
+
+    int queenPiece = (side == WHITE) ? W_QUEEN : B_QUEEN;
+    uint64_t queens = board.pieceBB[queenPiece];
+    while (queens) {
+        int sq = __builtin_ctzll(queens);
+        queens &= queens - 1;
+        uint64_t pinRay = (pinnedBB & (1ULL << sq)) ? lineBB[kingSq][sq] : ~0ULL;
+        uint64_t targets = getQueenAttacks(sq, occ) & allowedTargets & pinRay;
+        while (targets) {
+            int toSq = __builtin_ctzll(targets);
+            targets &= targets - 1;
+            legalMoves.emplace_back(sq, toSq, queenPiece, board.pieceOnSq[toSq]);
+        }
+    }
+
+    int kingPiece = (side == WHITE) ? W_KING : B_KING;
+    uint64_t kTargets = kingAttacks[kingSq] & targetMask;
+    while (kTargets) {
+        int toSq = __builtin_ctzll(kTargets);
+        kTargets &= kTargets - 1;
+        if (!isSquareAttackedOcc(board, toSq, enemy, occNoKing)) {
+            legalMoves.emplace_back(kingSq, toSq, kingPiece, board.pieceOnSq[toSq]);
+        }
+    }
+
+    if (genQuiets && !singleCheck) {
+        if (side == WHITE) {
+            if ((board.castlingRights & WHITE_OO) &&
+                board.pieceOnSq[F1] == NO_PIECE && board.pieceOnSq[G1] == NO_PIECE &&
+                board.pieceOnSq[H1] == W_ROOK &&
+                !isSquareAttackedOcc(board, F1, BLACK, occ) && !isSquareAttackedOcc(board, G1, BLACK, occ)) {
+                legalMoves.emplace_back(E1, G1, W_KING, NO_PIECE, NO_PIECE, true);
+            }
+            if ((board.castlingRights & WHITE_OOO) &&
+                board.pieceOnSq[D1] == NO_PIECE && board.pieceOnSq[C1] == NO_PIECE && board.pieceOnSq[B1] == NO_PIECE &&
+                board.pieceOnSq[A1] == W_ROOK &&
+                !isSquareAttackedOcc(board, D1, BLACK, occ) && !isSquareAttackedOcc(board, C1, BLACK, occ)) {
+                legalMoves.emplace_back(E1, C1, W_KING, NO_PIECE, NO_PIECE, true);
+            }
+        } else {
+            if ((board.castlingRights & BLACK_OO) &&
+                board.pieceOnSq[F8] == NO_PIECE && board.pieceOnSq[G8] == NO_PIECE &&
+                board.pieceOnSq[H8] == B_ROOK &&
+                !isSquareAttackedOcc(board, F8, WHITE, occ) && !isSquareAttackedOcc(board, G8, WHITE, occ)) {
+                legalMoves.emplace_back(E8, G8, B_KING, NO_PIECE, NO_PIECE, true);
+            }
+            if ((board.castlingRights & BLACK_OOO) &&
+                board.pieceOnSq[D8] == NO_PIECE && board.pieceOnSq[C8] == NO_PIECE && board.pieceOnSq[B8] == NO_PIECE &&
+                board.pieceOnSq[A8] == B_ROOK &&
+                !isSquareAttackedOcc(board, D8, WHITE, occ) && !isSquareAttackedOcc(board, C8, WHITE, occ)) {
+                legalMoves.emplace_back(E8, C8, B_KING, NO_PIECE, NO_PIECE, true);
+            }
+        }
     }
 }
 
