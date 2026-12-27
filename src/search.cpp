@@ -484,6 +484,7 @@ void SearchWorker::clearHistory() {
     std::memset(conthist, 0, sizeof(conthist));
     std::memset(capHist, 0, sizeof(capHist));
     std::memset(counterMoveTable, 0, sizeof(counterMoveTable));
+    pawnTable.clear();
     for (int i = 0; i < MAX_PLY + 12; ++i) {
         stack[i] = SearchStack{};
     }
@@ -835,7 +836,8 @@ int SearchWorker::quiescence(int alpha, int beta, int ply) {
     }
 
     if (ply >= MAX_PLY) {
-        return (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board);
+        int rawEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board, &pawnTable);
+        return dampFiftyMove(rawEval, board.halfmoveClock);
     }
 
     bool inCheck = Movegen::inCheck(board, board.getSideToMove());
@@ -871,20 +873,22 @@ int SearchWorker::quiescence(int alpha, int beta, int ply) {
     }
 
     int staticEval = VALUE_NONE;
+    int evalForStandPat = VALUE_NONE;
     int bestScoreLocal = -VALUE_INFINITE;
 
     if (!inCheck) {
         if (ttHit && entry.staticEval != VALUE_NONE) {
             staticEval = entry.staticEval;
         } else {
-            staticEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board);
+            staticEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board, &pawnTable);
         }
-        bestScoreLocal = staticEval;
-        if (staticEval >= beta) {
-            return staticEval;
+        evalForStandPat = dampFiftyMove(staticEval, board.halfmoveClock);
+        bestScoreLocal = evalForStandPat;
+        if (evalForStandPat >= beta) {
+            return evalForStandPat;
         }
-        if (staticEval > alpha) {
-            alpha = staticEval;
+        if (evalForStandPat > alpha) {
+            alpha = evalForStandPat;
         }
     }
 
@@ -928,7 +932,7 @@ int SearchWorker::quiescence(int alpha, int beta, int ply) {
             }
             if (!isPromo && hasNonPawn && std::abs(alpha) < MATE_THRESHOLD) {
                 int capVal = getPieceValue(capVictimType(move));
-                if (staticEval + capVal + 200 <= alpha && !Movegen::givesCheck(board, move)) {
+                if (evalForStandPat + capVal + 200 <= alpha && !Movegen::givesCheck(board, move)) {
                     continue;
                 }
             }
@@ -983,7 +987,8 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
     }
 
     if (ply >= MAX_PLY) {
-        return (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board);
+        int rawEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board, &pawnTable);
+        return dampFiftyMove(rawEval, board.halfmoveClock);
     }
 
     bool inCheck = Movegen::inCheck(board, board.getSideToMove());
@@ -1057,10 +1062,11 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         if (ttHit && entry.staticEval != VALUE_NONE) {
             staticEval = entry.staticEval;
         } else {
-            staticEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board);
+            staticEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board, &pawnTable);
         }
-        ss->staticEval = staticEval;
-        eval = staticEval;
+        int dampedEval = dampFiftyMove(staticEval, board.halfmoveClock);
+        ss->staticEval = dampedEval;
+        eval = dampedEval;
         if (ttHit && std::abs(ttScore) < TB_WIN_THRESHOLD) {
             TTFlag tf = entry.flag();
             if (tf == TT_EXACT ||
@@ -1070,9 +1076,9 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
             }
         }
         if (ss[-2].staticEval != VALUE_NONE) {
-            improving = (staticEval > ss[-2].staticEval);
+            improving = (dampedEval > ss[-2].staticEval);
         } else if (ss[-4].staticEval != VALUE_NONE) {
-            improving = (staticEval > ss[-4].staticEval);
+            improving = (dampedEval > ss[-4].staticEval);
         }
     }
 
@@ -1438,9 +1444,12 @@ Move SearchWorker::searchRoot(bool isMainThread) {
     }
 
     SearchStack* rootSS = &stack[4];
-    rootSS->staticEval = Movegen::inCheck(board, board.getSideToMove())
+    int rawRootStaticEval = Movegen::inCheck(board, board.getSideToMove())
         ? VALUE_NONE
-        : (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board);
+        : (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board, &pawnTable);
+    rootSS->staticEval = (rawRootStaticEval == VALUE_NONE)
+        ? VALUE_NONE
+        : dampFiftyMove(rawRootStaticEval, board.halfmoveClock);
 
     if (isMainThread && Syzygy::isLoaded() && !limits.infinite) {
         Move tbMove;
@@ -1603,7 +1612,7 @@ Move SearchWorker::searchRoot(bool isMainThread) {
             bestScore = currentIterScore;
             completedDepth = currDepth;
             prevScore = currentIterScore;
-            storeTT(board.zobristKey, currDepth, prevScore, TT_EXACT, bestMove, 0, rootSS->staticEval, true);
+            storeTT(board.zobristKey, currDepth, prevScore, TT_EXACT, bestMove, 0, rawRootStaticEval, true);
 
             if (isMainThread) {
                 long long elapsed = limits.startTime > 0 ? (nowMs() - limits.startTime) : 0;

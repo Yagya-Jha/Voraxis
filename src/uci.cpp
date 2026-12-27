@@ -4,6 +4,7 @@
 #include "threadpool.h"
 #include "book.h"
 #include "syzygy_bridge.h"
+#include "evaluate.h"
 #include <iostream>
 #include <sstream>
 #include <chrono>
@@ -291,6 +292,9 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
         Movegen::runPerftSuite();
     } else if (command == "d" || command == "print") {
         board.print();
+    } else if (command == "eval") {
+        std::cout << Evaluate::formatEvalBreakdown(board);
+        std::cout.flush();
     } else if (command == "quit") {
         running = false;
     }

@@ -3,11 +3,14 @@
 
 #include "board.h"
 #include "movegen.h"
+#include "evaluate.h"
 #include <chrono>
 #include <vector>
 #include <cstdint>
 #include <atomic>
 #include <memory>
+#include <algorithm>
+#include <cstdlib>
 
 namespace Voraxis {
 namespace Search {
@@ -96,6 +99,13 @@ void setTTSize(size_t mbSize);
 int getHashFull();
 std::vector<Move> extractPV(const Board& rootBoard, int depth);
 
+inline int dampFiftyMove(int eval, int halfmoveClock) {
+    if (halfmoveClock >= 20 && std::abs(eval) < TB_WIN_THRESHOLD) {
+        return eval * (200 - std::min(100, halfmoveClock)) / 200;
+    }
+    return eval;
+}
+
 struct alignas(64) SearchWorker {
     int threadId = 0;
     Board board;
@@ -106,6 +116,7 @@ struct alignas(64) SearchWorker {
     int16_t conthist[12][64][12][64];
     int16_t capHist[12][64][6];
     Move counterMoveTable[12][64];
+    Evaluate::PawnTable pawnTable;
     SearchStack stack[MAX_PLY + 12];
     int rootDepth = 0;
     int nmpMinPly = 0;
