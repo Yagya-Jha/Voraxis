@@ -83,8 +83,8 @@ The following default values and behaviors are automatically applied:
 
   4. Engine Executables:
      - Voraxis: build\voraxis.exe
-     - Stockfish: C:\Users\Suraj\Desktop\PiXeLaTED\Yagya Study\CHESS\stockfish\stockfish-windows-x86-64-universal.exe
-     - Match Manager: C:\Users\Suraj\AppData\Local\Programs\Cute Chess\cutechess-cli.exe
+     - Stockfish: ..\stockfish\stockfish-windows-x86-64-universal.exe
+     - Match Manager: %LOCALAPPDATA%\Programs\Cute Chess\cutechess-cli.exe
 
   5. Color Alternation:
      Cute Chess CLI automatically alternates starting colors each game.

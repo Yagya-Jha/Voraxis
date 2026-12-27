@@ -4,13 +4,6 @@ This file gives any coding agent full, verified context to pick up **Voraxis** e
 
 ## 1. Current Project State
 
-- **Repository root:** `c:\Users\Suraj\Desktop\PiXeLaTED\Yagya Study\CHESS\Voraxis`
-- **Active branch:** `main`
-- **Latest commit:** `9b9d83f chore: ignore lichess-bot directory in git`
-- **Untracked files:** `project.md` (NNUE v2 blueprint added by user — do not edit unless asked), `agent.md` (this file)
-- **Previous task (ON HOLD):** Lichess bot setup in `lichess-bot/` (gitignored). Engine config check passed; user paused it before adding their token.
-- **Next task (ACTIVE):** Develop and integrate **NNUE v2** according to `project.md`.
-
 ### Recent Git History
 - `9b9d83f` — `chore: ignore lichess-bot directory in git`
 - `3588ef6` — `feat(platform): add POSIX Linux threading and non-blocking I/O support`
@@ -82,7 +75,7 @@ g++ -O3 -std=c++17 -Isrc/syzygy src/main.cpp src/board.cpp src/movegen.cpp src/m
 
 ### Linux Cross-Compile Build (Zig 0.17.1 installed via winget)
 ```powershell
-$zig = (Get-ChildItem -Recurse "C:\Users\Suraj\AppData\Local\Microsoft\WinGet\Packages" -Filter "zig.exe").FullName
+$zig = (Get-ChildItem -Recurse "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Filter "zig.exe").FullName
 & $zig cc -target x86_64-linux-gnu -O3 -Isrc/syzygy -c src/syzygy/tbprobe.c -o build/tbprobe_linux.o
 & $zig c++ -target x86_64-linux-gnu -O3 -s -std=c++17 -Isrc/syzygy src/main.cpp src/board.cpp src/movegen.cpp src/magic.cpp src/search.cpp src/threadpool.cpp src/evaluate.cpp src/uci.cpp src/see.cpp src/book.cpp src/syzygy_bridge.cpp build/tbprobe_linux.o -lpthread -o build/voraxis-linux-x86_64
 Remove-Item build/tbprobe_linux.o -Force
@@ -123,11 +116,11 @@ Expected: All 22 Perft positions pass (`12,578,109` total nodes).
 
 ## 6. External Assets & Paths
 
-- **Dataset (`Ravager_5ksn_data`):** `C:\Users\Suraj\Desktop\PiXeLaTED\Yagya Study\CHESS\chess_bot\NNUE\Ravager_5ksn_data` (verified: **45 `.vf` files**).
+- **Dataset (`Ravager_5ksn_data`):** `..\chess_bot\NNUE\Ravager_5ksn_data` (relative to repo root; **45 `.vf` files**).
 - **External test engines (outside repo root):**
-  - `C:\Users\Suraj\Desktop\PiXeLaTED\Yagya Study\CHESS\stash-14.0-windows-x86_64.exe`
-  - `C:\Users\Suraj\Desktop\PiXeLaTED\Yagya Study\CHESS\stash-21.0-windows-x86_64.exe`
-- **Cutechess CLI:** `C:\Users\Suraj\AppData\Local\Programs\Cute Chess\cutechess-cli.exe`
+  - `..\stash-14.0-windows-x86_64.exe`
+  - `..\stash-21.0-windows-x86_64.exe`
+- **Cutechess CLI:** `%LOCALAPPDATA%\Programs\Cute Chess\cutechess-cli.exe`
 - **Python match runners:** `tests/run_s14_suite.py`, `tests/run_stash21_match_d12.py`, `tests/run_s13_tournaments.py`, `tests/run_stockfish_levels.py`, `tests/run_eval_benchmark.py`.
 
 ---

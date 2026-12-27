@@ -22,8 +22,8 @@
     "draws": 0,
     "failed": 0
   },
-  "pgn_file": "C:\\Users\\Suraj\\Desktop\\PiXeLaTED\\Yagya Study\\CHESS\\Voraxis\\tests\\pgns\\pgn_20261108_024403.pgn",
-  "results_file": "C:\\Users\\Suraj\\Desktop\\PiXeLaTED\\Yagya Study\\CHESS\\Voraxis\\tests\\results\\results_20261108_024403.json",
+  "pgn_file": "tests\\pgns\\pgn_20261108_024403.pgn",
+  "results_file": "tests\\results\\results_20261108_024403.json",
   "games": [
     {
       "game_number": 2,

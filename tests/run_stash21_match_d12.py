@@ -8,8 +8,8 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 VORAXIS_EXE = PROJECT_ROOT / "build" / "voraxis.exe"
-STASH21_EXE = Path(r"C:\Users\Suraj\Desktop\PiXeLaTED\Yagya Study\CHESS\stash-21.0-windows-x86_64.exe")
-CUTECHESS_EXE = Path(r"C:\Users\Suraj\AppData\Local\Programs\Cute Chess\cutechess-cli.exe")
+STASH21_EXE = PROJECT_ROOT.parent / "stash-21.0-windows-x86_64.exe"
+CUTECHESS_EXE = Path.home() / "AppData" / "Local" / "Programs" / "Cute Chess" / "cutechess-cli.exe"
 PGN_PATH = PROJECT_ROOT / "tests" / "pgns" / "voraxis_s14_plus1ply_vs_stash21_100g.pgn"
 
 

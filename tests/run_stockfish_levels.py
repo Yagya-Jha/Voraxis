@@ -9,8 +9,8 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 VORAXIS_EXE = PROJECT_ROOT / "build" / "voraxis.exe"
-STOCKFISH_EXE = Path(r"C:\Users\Suraj\Desktop\PiXeLaTED\Yagya Study\CHESS\stockfish\stockfish-windows-x86-64-universal.exe")
-CUTECHESS_EXE = Path(r"C:\Users\Suraj\AppData\Local\Programs\Cute Chess\cutechess-cli.exe")
+STOCKFISH_EXE = PROJECT_ROOT.parent / "stockfish" / "stockfish-windows-x86-64-universal.exe"
+CUTECHESS_EXE = Path.home() / "AppData" / "Local" / "Programs" / "Cute Chess" / "cutechess-cli.exe"
 PGN_DIR = PROJECT_ROOT / "tests" / "pgns"
 RESULTS_DIR = PROJECT_ROOT / "tests" / "results"
 

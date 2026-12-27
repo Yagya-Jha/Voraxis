@@ -17,14 +17,14 @@ VORAXIS_EXE = Path(
 STOCKFISH_EXE = Path(
     os.getenv(
         "STOCKFISH_PATH",
-        r"C:\Users\Suraj\Desktop\PiXeLaTED\Yagya Study\CHESS\stockfish\stockfish-windows-x86-64-universal.exe"
+        PROJECT_ROOT.parent / "stockfish" / "stockfish-windows-x86-64-universal.exe"
     )
 )
 
 CUTECHESS_EXE = Path(
     os.getenv(
         "CUTECHESS_PATH",
-        r"C:\Users\Suraj\AppData\Local\Programs\Cute Chess\cutechess-cli.exe"
+        Path.home() / "AppData" / "Local" / "Programs" / "Cute Chess" / "cutechess-cli.exe"
     )
 )
 
