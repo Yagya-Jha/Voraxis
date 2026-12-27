@@ -41,6 +41,7 @@ uint64_t getQueenAttacks(int sq, uint64_t occ);
 
 bool isSquareAttacked(const Board& board, int sq, int attackerColor);
 bool inCheck(const Board& board, int color);
+bool givesCheck(const Board& board, const Move& move);
 
 enum MoveGenType {
     GEN_ALL = 0,

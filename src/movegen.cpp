@@ -108,6 +108,81 @@ bool inCheck(const Board& board, int color) {
     return isSquareAttacked(board, kingSq, color ^ 1);
 }
 
+bool givesCheck(const Board& board, const Move& move) {
+    int side = board.sideToMove;
+    int enemy = side ^ 1;
+    int enemyKingSq = board.getKingSquare(enemy);
+    if (enemyKingSq == SQ_NONE) return false;
+
+    int movedPiece = (move.promotion != NO_PIECE) ? move.promotion : move.piece;
+    int pt = pieceType(movedPiece);
+
+    uint64_t occ = board.occBB[BOTH];
+    occ &= ~(1ULL << move.from);
+    occ |= (1ULL << move.to);
+
+    if (move.isEnPassant) {
+        int capSq = (side == WHITE) ? (move.to - 8) : (move.to + 8);
+        occ &= ~(1ULL << capSq);
+    }
+
+    int rookFrom = SQ_NONE;
+    int rookTo = SQ_NONE;
+    if (move.isCastling) {
+        if (move.to == G1) { rookFrom = H1; rookTo = F1; }
+        else if (move.to == C1) { rookFrom = A1; rookTo = D1; }
+        else if (move.to == G8) { rookFrom = H8; rookTo = F8; }
+        else if (move.to == C8) { rookFrom = A8; rookTo = D8; }
+        if (rookFrom != SQ_NONE) {
+            occ &= ~(1ULL << rookFrom);
+            occ |= (1ULL << rookTo);
+        }
+    }
+
+    uint64_t kingMask = 1ULL << enemyKingSq;
+    switch (pt) {
+        case PAWN:
+            if (getPawnAttacks(side, move.to) & kingMask) return true;
+            break;
+        case KNIGHT:
+            if (getKnightAttacks(move.to) & kingMask) return true;
+            break;
+        case BISHOP:
+            if (getBishopAttacks(move.to, occ) & kingMask) return true;
+            break;
+        case ROOK:
+            if (getRookAttacks(move.to, occ) & kingMask) return true;
+            break;
+        case QUEEN:
+            if (getQueenAttacks(move.to, occ) & kingMask) return true;
+            break;
+        default:
+            break;
+    }
+
+    if (rookTo != SQ_NONE) {
+        if (getRookAttacks(rookTo, occ) & kingMask) return true;
+    }
+
+    uint64_t diagSliders = (side == WHITE)
+        ? (board.pieceBB[W_BISHOP] | board.pieceBB[W_QUEEN])
+        : (board.pieceBB[B_BISHOP] | board.pieceBB[B_QUEEN]);
+    uint64_t straightSliders = (side == WHITE)
+        ? (board.pieceBB[W_ROOK] | board.pieceBB[W_QUEEN])
+        : (board.pieceBB[B_ROOK] | board.pieceBB[B_QUEEN]);
+
+    diagSliders &= ~(1ULL << move.from);
+    straightSliders &= ~(1ULL << move.from);
+    if (rookFrom != SQ_NONE) {
+        straightSliders &= ~(1ULL << rookFrom);
+    }
+
+    if (getBishopAttacks(enemyKingSq, occ) & diagSliders) return true;
+    if (getRookAttacks(enemyKingSq, occ) & straightSliders) return true;
+
+    return false;
+}
+
 void generatePseudoMoves(const Board& board, MoveList& pseudoMoves, MoveGenType type) {
     if (!tablesInitialized) initAttackTables();
     pseudoMoves.clear();

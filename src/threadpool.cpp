@@ -181,7 +181,7 @@ Move ThreadPool::startSearch(Board& rootBoard, const Search::SearchLimits& limit
     }
 #endif
 
-    Move bestMove = workers[0]->searchRoot(true);
+    Move mainBestMove = workers[0]->searchRoot(true);
 
     Search::stopSearch.store(true);
 #ifdef _WIN32
@@ -195,7 +195,92 @@ Move ThreadPool::startSearch(Board& rootBoard, const Search::SearchLimits& limit
     }
 #endif
 
-    return bestMove;
+    if (activeThreadCount <= 1) {
+        return mainBestMove;
+    }
+
+    int minScore = Search::VALUE_INFINITE;
+    bool anyMateWin = false;
+    bool allValidMateLoss = true;
+    int validCount = 0;
+
+    for (int i = 0; i < activeThreadCount; ++i) {
+        if (workers[i]->completedDepth > 0 && workers[i]->bestMove.from != SQ_NONE) {
+            validCount++;
+            minScore = std::min(minScore, workers[i]->bestScore);
+            if (workers[i]->bestScore >= Search::MATE_THRESHOLD) anyMateWin = true;
+            if (workers[i]->bestScore > -Search::MATE_THRESHOLD) allValidMateLoss = false;
+        }
+    }
+
+    if (validCount == 0) {
+        return mainBestMove;
+    }
+
+    if (anyMateWin) {
+        int bestIdx = -1;
+        for (int i = 0; i < activeThreadCount; ++i) {
+            if (workers[i]->completedDepth > 0 && workers[i]->bestMove.from != SQ_NONE &&
+                workers[i]->bestScore >= Search::MATE_THRESHOLD) {
+                if (bestIdx == -1 || workers[i]->bestScore > workers[bestIdx]->bestScore ||
+                    (workers[i]->bestScore == workers[bestIdx]->bestScore &&
+                     workers[i]->completedDepth > workers[bestIdx]->completedDepth)) {
+                    bestIdx = i;
+                }
+            }
+        }
+        if (bestIdx >= 0) return workers[bestIdx]->bestMove;
+    }
+
+    if (allValidMateLoss) {
+        int bestIdx = -1;
+        for (int i = 0; i < activeThreadCount; ++i) {
+            if (workers[i]->completedDepth > 0 && workers[i]->bestMove.from != SQ_NONE) {
+                if (bestIdx == -1 || workers[i]->bestScore > workers[bestIdx]->bestScore) {
+                    bestIdx = i;
+                }
+            }
+        }
+        if (bestIdx >= 0) return workers[bestIdx]->bestMove;
+    }
+
+    struct VoteEntry {
+        uint16_t move16;
+        Move move;
+        long long votes;
+        int maxDepth;
+        int bestScore;
+    };
+    std::vector<VoteEntry> votes;
+    for (int i = 0; i < activeThreadCount; ++i) {
+        if (workers[i]->completedDepth <= 0 || workers[i]->bestMove.from == SQ_NONE) continue;
+        uint16_t m16 = Search::packMove(workers[i]->bestMove);
+        long long w = static_cast<long long>(workers[i]->bestScore - minScore + 14) * workers[i]->completedDepth;
+        bool found = false;
+        for (auto& ve : votes) {
+            if (ve.move16 == m16) {
+                ve.votes += w;
+                ve.maxDepth = std::max(ve.maxDepth, workers[i]->completedDepth);
+                ve.bestScore = std::max(ve.bestScore, workers[i]->bestScore);
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            votes.push_back({m16, workers[i]->bestMove, w, workers[i]->completedDepth, workers[i]->bestScore});
+        }
+    }
+
+    int bestVote = 0;
+    for (size_t i = 1; i < votes.size(); ++i) {
+        if (votes[i].votes > votes[bestVote].votes ||
+            (votes[i].votes == votes[bestVote].votes &&
+             (votes[i].maxDepth > votes[bestVote].maxDepth ||
+              (votes[i].maxDepth == votes[bestVote].maxDepth && votes[i].bestScore > votes[bestVote].bestScore)))) {
+            bestVote = static_cast<int>(i);
+        }
+    }
+    return votes[bestVote].move;
 }
 
 void ThreadPool::clearHistory() {

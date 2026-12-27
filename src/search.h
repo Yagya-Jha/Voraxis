@@ -96,7 +96,7 @@ void setTTSize(size_t mbSize);
 int getHashFull();
 std::vector<Move> extractPV(Board board, int depth);
 
-struct SearchWorker {
+struct alignas(64) SearchWorker {
     int threadId = 0;
     Board board;
     SearchLimits limits;
@@ -107,6 +107,9 @@ struct SearchWorker {
     int16_t capHist[12][64][6];
     Move counterMoveTable[12][64];
     SearchStack stack[MAX_PLY + 12];
+    int rootDepth = 0;
+    int nmpMinPly = 0;
+    int completedDepth = 0;
     Move bestMove;
     int bestScore = 0;
 
@@ -122,7 +125,7 @@ struct SearchWorker {
     void updateCapHistory(const Move& move, int bonus);
 
     Move searchRoot(bool isMainThread);
-    int negamax(int depth, int alpha, int beta, int ply, bool allowNull, Move excludedMove, Move prevMove);
+    int negamax(int depth, int alpha, int beta, int ply, bool allowNull, Move excludedMove, Move prevMove, bool cutNode);
     int quiescence(int alpha, int beta, int ply);
     int scoreMove(const Move& move, int ply, const Move& ttMove, const Move& prevMove);
     void getSortedMoves(Movegen::MoveList& legalMoves, int ply, const Move& prevMove);
