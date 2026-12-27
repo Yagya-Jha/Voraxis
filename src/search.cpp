@@ -927,7 +927,7 @@ int SearchWorker::quiescence(int alpha, int beta, int ply) {
             }
             if (!isPromo && hasNonPawn && std::abs(alpha) < MATE_THRESHOLD) {
                 int capVal = getPieceValue(capVictimType(move));
-                if (staticEval + capVal + 200 <= alpha) {
+                if (staticEval + capVal + 200 <= alpha && !Movegen::givesCheck(board, move)) {
                     continue;
                 }
             }
@@ -1262,13 +1262,11 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
 
             if (isQuiet && !givesCheck && !isKillerOrCounter) {
                 if (lmrDepth <= 6 && eval + 120 + 100 * lmrDepth <= alpha) {
-                    picker.skipQuiets = true;
                     continue;
                 }
                 if (depth <= 5) {
                     int lmpThreshold = (3 + depth * depth) / (improving ? 1 : 2);
                     if (movesSearched >= lmpThreshold) {
-                        picker.skipQuiets = true;
                         continue;
                     }
                 }
