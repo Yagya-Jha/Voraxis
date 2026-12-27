@@ -180,6 +180,9 @@ Move getBookMove(Board& board, int maxMoves) {
     int promCode = (selectedRaw >> 12) & 0x7;
 
     int piece = board.pieceOnSq[fromSq];
+    if (piece == NO_PIECE) {
+        return Move();
+    }
 
     if (pieceType(piece) == KING) {
         if (fromSq == E1 && toSq == H1) toSq = G1;
@@ -197,7 +200,9 @@ Move getBookMove(Board& board, int maxMoves) {
     std::vector<Move> legalMoves = Movegen::generateLegalMoves(board);
     for (const auto& m : legalMoves) {
         if (m.from == fromSq && m.to == toSq) {
-            if (promCode == 0 || pieceType(m.promotion) == targetPromType) {
+            if (promCode == 0) {
+                if (m.promotion == NO_PIECE) return m;
+            } else if (m.promotion != NO_PIECE && pieceType(m.promotion) == targetPromType) {
                 return m;
             }
         }

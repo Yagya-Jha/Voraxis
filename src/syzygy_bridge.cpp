@@ -42,6 +42,7 @@ int getMaxPieces() {
 WDLResult probeWDL(const Board& board) {
     if (TB_LARGEST == 0) return WDL_FAILED;
     if (board.castlingRights != NO_CASTLING) return WDL_FAILED;
+    if (board.halfmoveClock != 0) return WDL_FAILED;
 
     uint64_t occAll = board.occBB[WHITE] | board.occBB[BLACK];
     int pieceCount = __builtin_popcountll(occAll);
@@ -68,6 +69,7 @@ WDLResult probeWDL(const Board& board) {
 bool probeRoot(const Board& board, Move& bestMove, int& wdlScore) {
     if (TB_LARGEST == 0) return false;
     if (board.castlingRights != NO_CASTLING) return false;
+    if (board.halfmoveClock > 0) return false;
 
     uint64_t occAll = board.occBB[WHITE] | board.occBB[BLACK];
     int pieceCount = __builtin_popcountll(occAll);
@@ -95,6 +97,8 @@ bool probeRoot(const Board& board, Move& bestMove, int& wdlScore) {
     int to = TB_GET_TO(res);
     int prom = TB_GET_PROMOTES(res);
     unsigned wdl = TB_GET_WDL(res);
+    int dtz = static_cast<int>(TB_GET_DTZ(res));
+    if (dtz > 500) dtz = 500;
 
     int expectedPromType = NONE;
     if (prom == TB_PROMOTES_QUEEN) expectedPromType = QUEEN;
@@ -122,13 +126,9 @@ bool probeRoot(const Board& board, Move& bestMove, int& wdlScore) {
     }
 
     if (wdl == TB_WIN) {
-        wdlScore = Search::MATE_THRESHOLD - 1000;
+        wdlScore = Search::TB_WIN_SCORE - dtz;
     } else if (wdl == TB_LOSS) {
-        wdlScore = -(Search::MATE_THRESHOLD - 1000);
-    } else if (wdl == TB_CURSED_WIN) {
-        wdlScore = 1;
-    } else if (wdl == TB_BLESSED_LOSS) {
-        wdlScore = -1;
+        wdlScore = -Search::TB_WIN_SCORE + dtz;
     } else {
         wdlScore = 0;
     }

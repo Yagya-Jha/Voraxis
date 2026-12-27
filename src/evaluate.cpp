@@ -230,7 +230,7 @@ int evaluate(const Board& board) {
             mgScore += mgPassedBonus[relRank];
             egScore += egPassedBonus[relRank];
 
-            if (Movegen::getPawnAttacks(WHITE, sq) & wPawns) {
+            if (Movegen::getPawnAttacks(BLACK, sq) & wPawns) {
                 mgScore += 15;
                 egScore += 25;
             }
@@ -261,7 +261,7 @@ int evaluate(const Board& board) {
             mgScore -= mgPassedBonus[relRank];
             egScore -= egPassedBonus[relRank];
 
-            if (Movegen::getPawnAttacks(BLACK, sq) & bPawns) {
+            if (Movegen::getPawnAttacks(WHITE, sq) & bPawns) {
                 mgScore -= 15;
                 egScore -= 25;
             }

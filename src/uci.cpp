@@ -94,7 +94,8 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
         }
 
         std::string lowerName = optName;
-        std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(), ::tolower);
+        std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
         if (lowerName == "hash") {
             try {
@@ -115,7 +116,8 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
             } catch (...) {}
         } else if (lowerName == "ownbook") {
             std::string lowerVal = optValue;
-            std::transform(lowerVal.begin(), lowerVal.end(), lowerVal.begin(), ::tolower);
+            std::transform(lowerVal.begin(), lowerVal.end(), lowerVal.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             options.ownBook = (lowerVal == "true" || lowerVal == "1");
         } else if (lowerName == "bookpath") {
             options.bookPath = optValue;
@@ -136,7 +138,9 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
         ThreadPool::stop();
     } else if (command == "go") {
         Search::SearchLimits limits;
-        int wtime = -1, btime = -1, winc = 0, binc = 0, movestogo = -1, movetime = -1, depth = -1;
+        int64_t wtime = -1, btime = -1, winc = 0, binc = 0, movetime = -1, nodesLimit = -1;
+        int movestogo = -1, depth = -1;
+        bool infinite = false;
         std::string token;
         while (iss >> token) {
             if (token == "wtime") iss >> wtime;
@@ -146,15 +150,20 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
             else if (token == "movestogo") iss >> movestogo;
             else if (token == "movetime") iss >> movetime;
             else if (token == "depth") iss >> depth;
+            else if (token == "nodes") iss >> nodesLimit;
+            else if (token == "infinite") infinite = true;
         }
 
-        if (movetime > 0) {
-            limits.time = std::max(10, movetime - options.moveOverhead);
+        if (infinite) {
+            limits.infinite = true;
+        } else if (movetime > 0) {
+            limits.time = std::max<int64_t>(1, movetime - options.moveOverhead);
             limits.optimumTime = limits.time;
+            limits.fixedMoveTime = true;
         } else if (wtime >= 0 || btime >= 0) {
-            int myTime = (board.getSideToMove() == WHITE) ? wtime : btime;
-            int myInc = (board.getSideToMove() == WHITE) ? winc : binc;
-            myTime = std::max(10, myTime - options.moveOverhead);
+            int64_t myTime = (board.getSideToMove() == WHITE) ? wtime : btime;
+            int64_t myInc = (board.getSideToMove() == WHITE) ? winc : binc;
+            myTime = std::max<int64_t>(1, myTime - options.moveOverhead);
             if (myTime > 0) {
                 if (movestogo > 0) {
                     limits.optimumTime = (myTime / (movestogo + 1)) + (myInc * 3 / 4);
@@ -162,7 +171,7 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
                     limits.optimumTime = (myTime / 20) + (myInc * 4 / 5);
                 }
                 limits.optimumTime = std::min(limits.optimumTime, myTime / 2);
-                limits.optimumTime = std::max(10, limits.optimumTime);
+                limits.optimumTime = std::max<int64_t>(1, limits.optimumTime);
                 limits.time = std::min(myTime / 2, limits.optimumTime * 5 / 2);
                 limits.time = std::max(limits.time, limits.optimumTime);
             }
@@ -171,8 +180,11 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
         if (depth > 0) {
             limits.depth = depth;
         }
+        if (nodesLimit > 0) {
+            limits.maxNodes = nodesLimit;
+        }
 
-        if (options.ownBook) {
+        if (options.ownBook && !limits.infinite && limits.depth <= 0 && limits.maxNodes <= 0) {
             Move bookMove = Book::getBookMove(board, 25);
             if (bookMove.from != SQ_NONE) {
                 std::cout << "bestmove " << bookMove.toUCI() << "\n";
@@ -214,7 +226,13 @@ void loop() {
     std::string line;
 
     while (running && std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
         handleCommand(line, board, running);
+        if (Search::quitRequested.load(std::memory_order_relaxed)) {
+            running = false;
+        }
     }
 }
 

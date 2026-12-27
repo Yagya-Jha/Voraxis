@@ -30,6 +30,7 @@ static uint64_t getAttackers(const Board& board, int targetSq, uint64_t occ) {
 
 static bool getLeastValuableAttacker(const Board& board, int targetSq, int side, uint64_t occ,
                                      uint64_t attackers, int& attackerSq, int& attackerType) {
+    (void)targetSq;
 
     int pawnPiece = (side == WHITE) ? W_PAWN : B_PAWN;
     uint64_t subset = attackers & board.pieceBB[pawnPiece] & occ;

@@ -201,7 +201,7 @@ Move ThreadPool::startSearch(Board& rootBoard, const Search::SearchLimits& limit
 long long ThreadPool::getTotalNodes() {
     long long total = 0;
     for (int i = 0; i < activeThreadCount; ++i) {
-        if (workers[i]) total += workers[i]->searchedNodes;
+        if (workers[i]) total += workers[i]->searchedNodes.load(std::memory_order_relaxed);
     }
     return total;
 }
@@ -209,7 +209,7 @@ long long ThreadPool::getTotalNodes() {
 int ThreadPool::getMaxSeldepth() {
     int maxSel = 0;
     for (int i = 0; i < activeThreadCount; ++i) {
-        if (workers[i]) maxSel = std::max(maxSel, workers[i]->seldepth);
+        if (workers[i]) maxSel = std::max(maxSel, workers[i]->seldepth.load(std::memory_order_relaxed));
     }
     return maxSel;
 }

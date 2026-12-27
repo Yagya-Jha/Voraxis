@@ -85,6 +85,7 @@ struct UndoInfo {
     uint8_t castlingRights = 0;
     int epSquare = SQ_NONE;
     int halfmoveClock = 0;
+    int pliesFromNull = 0;
     uint64_t zobristKey = 0ULL;
 };
 
@@ -98,6 +99,7 @@ public:
     uint8_t castlingRights = ALL_CASTLING;
     int epSquare = SQ_NONE;
     int halfmoveClock = 0;
+    int pliesFromNull = 0;
     int fullmoveNumber = 1;
     uint64_t zobristKey = 0ULL;
 

@@ -82,7 +82,7 @@ Move Move::fromUCI(const std::string& uciStr, const Board& board) {
     int cap = board.pieceOnSq[toSq];
     int prom = NO_PIECE;
     if (uciStr.length() >= 5) {
-        char prChar = static_cast<char>(std::tolower(uciStr[4]));
+        char prChar = static_cast<char>(std::tolower(static_cast<unsigned char>(uciStr[4])));
         int side = board.sideToMove;
         if (prChar == 'q') prom = (side == WHITE) ? W_QUEEN : B_QUEEN;
         else if (prChar == 'r') prom = (side == WHITE) ? W_ROOK : B_ROOK;
@@ -122,6 +122,7 @@ void Board::clear() {
     castlingRights = NO_CASTLING;
     epSquare = SQ_NONE;
     halfmoveClock = 0;
+    pliesFromNull = 0;
     fullmoveNumber = 1;
     zobristKey = 0ULL;
     history.clear();
@@ -180,7 +181,7 @@ bool Board::loadFEN(const std::string& fen) {
         if (c == '/') {
             rank--;
             file = 0;
-        } else if (std::isdigit(c)) {
+        } else if (std::isdigit(static_cast<unsigned char>(c))) {
             file += (c - '0');
         } else {
             int sq = makeSquare(file, rank);
@@ -330,6 +331,7 @@ void Board::applyMove(const Move& move) {
     undo.castlingRights = castlingRights;
     undo.epSquare = epSquare;
     undo.halfmoveClock = halfmoveClock;
+    undo.pliesFromNull = pliesFromNull;
     undo.zobristKey = zobristKey;
     history.push_back(undo);
 
@@ -338,6 +340,7 @@ void Board::applyMove(const Move& move) {
     } else {
         halfmoveClock++;
     }
+    pliesFromNull++;
 
     castlingRights &= (castlingRightsMask[move.from] & castlingRightsMask[move.to]);
 
@@ -436,6 +439,7 @@ void Board::undoMove(const Move& move) {
     castlingRights = undo.castlingRights;
     epSquare = undo.epSquare;
     halfmoveClock = undo.halfmoveClock;
+    pliesFromNull = undo.pliesFromNull;
     zobristKey = undo.zobristKey;
 }
 
@@ -446,10 +450,12 @@ void Board::makeNullMove() {
     undo.castlingRights = castlingRights;
     undo.epSquare = epSquare;
     undo.halfmoveClock = halfmoveClock;
+    undo.pliesFromNull = pliesFromNull;
     undo.zobristKey = zobristKey;
     history.push_back(undo);
 
     epSquare = SQ_NONE;
+    pliesFromNull = 0;
     sideToMove ^= 1;
     zobristKey = computeZobrist();
     repetitionHistory.push_back(zobristKey);
@@ -465,6 +471,7 @@ void Board::undoNullMove() {
     epSquare = undo.epSquare;
     castlingRights = undo.castlingRights;
     halfmoveClock = undo.halfmoveClock;
+    pliesFromNull = undo.pliesFromNull;
     zobristKey = undo.zobristKey;
 }
 
@@ -477,14 +484,13 @@ bool Board::hasNonPawnMaterial(int color) const {
 }
 
 bool Board::isRepetition(int ply) const {
+    int sz = static_cast<int>(repetitionHistory.size());
+    int limit = std::min(sz - 1, std::min(halfmoveClock, pliesFromNull));
     int count = 0;
-    int limit = std::min((int)repetitionHistory.size(), halfmoveClock + 1);
-    for (int i = 0; i < limit; ++i) {
-        int idx = (int)repetitionHistory.size() - 1 - i;
-        if (repetitionHistory[idx] == zobristKey) {
-            count++;
-            if (ply > 0 && count >= 2) return true;
-            if (count >= 3) return true;
+    for (int i = 2; i <= limit; i += 2) {
+        if (repetitionHistory[sz - 1 - i] == zobristKey) {
+            if (i < ply) return true;
+            if (++count >= 2) return true;
         }
     }
     return false;
