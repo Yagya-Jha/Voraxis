@@ -25,6 +25,7 @@ public:
     static Move startSearch(Board& rootBoard, const Search::SearchLimits& limits);
     static long long getTotalNodes();
     static int getMaxSeldepth();
+    static void clearHistory();
     static void stop();
     static void cleanup();
 };

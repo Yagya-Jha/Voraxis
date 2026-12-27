@@ -155,13 +155,13 @@ Move ThreadPool::startSearch(Board& rootBoard, const Search::SearchLimits& limit
 
     Search::stopSearch.store(false);
 
-    workers[0]->reset();
+    workers[0]->prepareSearch();
     workers[0]->board = rootBoard;
     workers[0]->limits = limits;
 
 #ifdef _WIN32
     for (int i = 1; i < activeThreadCount; ++i) {
-        workers[i]->reset();
+        workers[i]->prepareSearch();
         workers[i]->board = rootBoard;
         workers[i]->limits = limits;
         ResetEvent(handles[i]->hDoneEvent);
@@ -169,7 +169,7 @@ Move ThreadPool::startSearch(Board& rootBoard, const Search::SearchLimits& limit
     }
 #else
     for (int i = 1; i < activeThreadCount; ++i) {
-        workers[i]->reset();
+        workers[i]->prepareSearch();
         workers[i]->board = rootBoard;
         workers[i]->limits = limits;
         {
@@ -196,6 +196,12 @@ Move ThreadPool::startSearch(Board& rootBoard, const Search::SearchLimits& limit
 #endif
 
     return bestMove;
+}
+
+void ThreadPool::clearHistory() {
+    for (auto& w : workers) {
+        if (w) w->clearHistory();
+    }
 }
 
 long long ThreadPool::getTotalNodes() {

@@ -440,9 +440,83 @@ std::vector<Move> extractPV(Board board, int depth) {
     return pv;
 }
 
+static inline void updateGravity(int16_t& entry, int bonus) {
+    int clamped = std::max(-MAX_HISTORY, std::min(MAX_HISTORY, bonus));
+    entry = static_cast<int16_t>(entry + clamped - (static_cast<int>(entry) * std::abs(clamped)) / MAX_HISTORY);
+}
+
+static inline int pickBestMove(Move* moves, int* scores, int start, int count) {
+    int bestIdx = start;
+    int bestScore = scores[start];
+    for (int i = start + 1; i < count; ++i) {
+        if (scores[i] > bestScore) {
+            bestScore = scores[i];
+            bestIdx = i;
+        }
+    }
+    if (bestIdx != start) {
+        std::swap(moves[start], moves[bestIdx]);
+        std::swap(scores[start], scores[bestIdx]);
+    }
+    return bestIdx;
+}
+
+static inline int capVictimType(const Move& move) {
+    if (move.isEnPassant) return PAWN;
+    if (move.captured != NO_PIECE) return pieceType(move.captured);
+    return PAWN;
+}
+
+static inline int mvvLvaScore(const Move& move) {
+    int vicVal = getPieceValue(capVictimType(move));
+    int attVal = (move.piece >= 0 && move.piece < 12) ? getPieceValue(pieceType(move.piece)) : 100;
+    return vicVal * 16 - attVal;
+}
+
 SearchWorker::SearchWorker(int id) : threadId(id) {
     initLMRTable();
     reset();
+}
+
+void SearchWorker::clearHistory() {
+    std::memset(historyTable, 0, sizeof(historyTable));
+    std::memset(conthist, 0, sizeof(conthist));
+    std::memset(capHist, 0, sizeof(capHist));
+    std::memset(counterMoveTable, 0, sizeof(counterMoveTable));
+    for (int i = 0; i < MAX_PLY + 12; ++i) {
+        stack[i] = SearchStack{};
+    }
+}
+
+void SearchWorker::decayHistory() {
+    for (int p = 0; p < 12; ++p) {
+        for (int sq = 0; sq < 64; ++sq) {
+            historyTable[p][sq] = static_cast<int16_t>(historyTable[p][sq] / 2);
+            for (int ct = 0; ct < 6; ++ct) {
+                capHist[p][sq][ct] = static_cast<int16_t>(capHist[p][sq][ct] / 2);
+            }
+        }
+    }
+    for (int p1 = 0; p1 < 12; ++p1) {
+        for (int s1 = 0; s1 < 64; ++s1) {
+            for (int p2 = 0; p2 < 12; ++p2) {
+                for (int s2 = 0; s2 < 64; ++s2) {
+                    conthist[p1][s1][p2][s2] = static_cast<int16_t>(conthist[p1][s1][p2][s2] / 2);
+                }
+            }
+        }
+    }
+}
+
+void SearchWorker::prepareSearch() {
+    searchedNodes.store(0, std::memory_order_relaxed);
+    seldepth.store(0, std::memory_order_relaxed);
+    bestScore = 0;
+    bestMove = Move();
+    decayHistory();
+    for (int i = 0; i < MAX_PLY + 12; ++i) {
+        stack[i] = SearchStack{};
+    }
 }
 
 void SearchWorker::reset() {
@@ -450,58 +524,66 @@ void SearchWorker::reset() {
     seldepth.store(0, std::memory_order_relaxed);
     bestScore = 0;
     bestMove = Move();
-    std::memset(killerMoves, 0, sizeof(killerMoves));
-    std::memset(historyTable, 0, sizeof(historyTable));
-    std::memset(conthist, 0, sizeof(conthist));
-    std::memset(counterMoveTable, 0, sizeof(counterMoveTable));
-    for (int i = 0; i < MAX_PLY + 8; ++i) {
-        staticEvalStack[i] = VALUE_NONE;
-    }
+    clearHistory();
+}
+
+int SearchWorker::getQuietHistory(const Move& move, int ply) const {
+    if (move.piece < 0 || move.piece >= 12 || move.to < 0 || move.to >= 64) return 0;
+    const SearchStack* ss = &stack[ply + 4];
+    int score = historyTable[move.piece][move.to];
+    if (ss[-1].contHistEntry) score += ss[-1].contHistEntry[move.piece][move.to];
+    if (ss[-2].contHistEntry) score += ss[-2].contHistEntry[move.piece][move.to];
+    if (ss[-4].contHistEntry) score += ss[-4].contHistEntry[move.piece][move.to];
+    return score;
+}
+
+int SearchWorker::getCapHistory(const Move& move) const {
+    if (move.piece < 0 || move.piece >= 12 || move.to < 0 || move.to >= 64) return 0;
+    int ct = capVictimType(move);
+    if (ct < 0 || ct >= 6) return 0;
+    return capHist[move.piece][move.to][ct];
+}
+
+void SearchWorker::updateQuietHistory(const Move& move, int ply, int bonus) {
+    if (move.piece < 0 || move.piece >= 12 || move.to < 0 || move.to >= 64) return;
+    SearchStack* ss = &stack[ply + 4];
+    updateGravity(historyTable[move.piece][move.to], bonus);
+    if (ss[-1].contHistEntry) updateGravity(ss[-1].contHistEntry[move.piece][move.to], bonus);
+    if (ss[-2].contHistEntry) updateGravity(ss[-2].contHistEntry[move.piece][move.to], bonus);
+    if (ss[-4].contHistEntry) updateGravity(ss[-4].contHistEntry[move.piece][move.to], bonus);
+}
+
+void SearchWorker::updateCapHistory(const Move& move, int bonus) {
+    if (move.piece < 0 || move.piece >= 12 || move.to < 0 || move.to >= 64) return;
+    int ct = capVictimType(move);
+    if (ct < 0 || ct >= 6) return;
+    updateGravity(capHist[move.piece][move.to][ct], bonus);
 }
 
 int SearchWorker::scoreMove(const Move& move, int ply, const Move& ttMove, const Move& prevMove) {
-
     if (ttMove.from != SQ_NONE && move == ttMove) {
-        return 30000;
+        return 10000000;
     }
 
     if (move.captured != NO_PIECE || move.isEnPassant) {
-        int seeScore = SEE::evaluate(board, move);
-        if (seeScore >= 0) {
-            int vic_val = (move.captured != NO_PIECE) ? getPieceValue(pieceType(move.captured)) : 100;
-            int att_val = getPieceValue(pieceType(move.piece));
-            return 20000 + (vic_val * 10 - att_val) + seeScore;
-        } else {
-            return 500 + (seeScore / 10);
-        }
+        return 5000000 + mvvLvaScore(move) + getCapHistory(move);
     }
 
     if (move.promotion != NO_PIECE) {
-        if (pieceType(move.promotion) == QUEEN) return 18000;
-        return 1000;
+        if (pieceType(move.promotion) == QUEEN) return 4500000;
+        return -500000;
     }
 
-    if (ply < MAX_PLY && move == killerMoves[ply][0]) {
-        return 16000;
-    } else if (ply < MAX_PLY && move == killerMoves[ply][1]) {
-        return 15000;
+    const SearchStack* ss = &stack[ply + 4];
+    if (ply < MAX_PLY && move == ss->killers[0]) return 4000000;
+    if (ply < MAX_PLY && move == ss->killers[1]) return 3900000;
+
+    if (prevMove.from != SQ_NONE && prevMove.piece >= 0 && prevMove.piece < 12 &&
+        prevMove.to >= 0 && prevMove.to < 64 && move == counterMoveTable[prevMove.piece][prevMove.to]) {
+        return 3800000;
     }
 
-    if (prevMove.from != SQ_NONE && move == counterMoveTable[prevMove.from][prevMove.to]) {
-        return 14000;
-    }
-
-    if (move.piece >= 0 && move.piece < 12 && move.to >= 0 && move.to < 64) {
-        int hist = historyTable[move.piece][move.to];
-        if (prevMove.from != SQ_NONE && prevMove.piece >= 0 && prevMove.piece < 12 && prevMove.to >= 0 && prevMove.to < 64) {
-            hist += conthist[prevMove.piece][prevMove.to][move.piece][move.to];
-        }
-        if (hist > 0) {
-            return 1000 + std::min(hist, 12000);
-        }
-    }
-
-    return 0;
+    return getQuietHistory(move, ply);
 }
 
 void SearchWorker::getSortedMoves(Movegen::MoveList& legalMoves, int ply, const Move& prevMove) {
@@ -512,9 +594,13 @@ void SearchWorker::getSortedMoves(Movegen::MoveList& legalMoves, int ply, const 
         ttMove = unpackMove(entry.move16, board);
     }
 
-    std::sort(legalMoves.begin(), legalMoves.end(), [this, ply, ttMove, prevMove](const Move& a, const Move& b) {
-        return scoreMove(a, ply, ttMove, prevMove) > scoreMove(b, ply, ttMove, prevMove);
-    });
+    int scores[256];
+    for (int i = 0; i < legalMoves.count; ++i) {
+        scores[i] = scoreMove(legalMoves[i], ply, ttMove, prevMove);
+    }
+    for (int i = 0; i < legalMoves.count; ++i) {
+        pickBestMove(legalMoves.moves, scores, i, legalMoves.count);
+    }
 }
 
 class MovePicker {
@@ -522,9 +608,13 @@ public:
     enum Stage {
         STAGE_TT = 0,
         STAGE_GEN_CAPTURES,
-        STAGE_CAPTURES,
+        STAGE_GOOD_CAPTURES,
+        STAGE_KILLER_1,
+        STAGE_KILLER_2,
+        STAGE_COUNTERMOVE,
         STAGE_GEN_QUIETS,
         STAGE_QUIETS,
+        STAGE_BAD_CAPTURES,
         STAGE_GEN_EVASIONS,
         STAGE_EVASIONS,
         STAGE_DONE
@@ -535,13 +625,33 @@ public:
     int ply;
     Move ttMove;
     Move prevMove;
+    Move killer1;
+    Move killer2;
+    Move counterMove;
     bool inCheck;
+    bool skipQuiets = false;
     Stage stage;
     Movegen::MoveList moves;
-    int moveIndex;
+    int scores[256];
+    int moveIndex = 0;
+    Move badCaptures[256];
+    int badCapCount = 0;
+    int badCapIndex = 0;
 
     MovePicker(SearchWorker& w, int p, const Move& tt, const Move& prev, bool check)
-        : worker(w), board(w.board), ply(p), ttMove(tt), prevMove(prev), inCheck(check), stage(STAGE_TT), moveIndex(0) {
+        : worker(w), board(w.board), ply(p), ttMove(tt), prevMove(prev), inCheck(check), stage(STAGE_TT) {
+        if (ply >= 0 && ply < MAX_PLY) {
+            killer1 = worker.stack[ply + 4].killers[0];
+            killer2 = worker.stack[ply + 4].killers[1];
+        }
+        if (prevMove.from != SQ_NONE && prevMove.piece >= 0 && prevMove.piece < 12 &&
+            prevMove.to >= 0 && prevMove.to < 64) {
+            counterMove = worker.counterMoveTable[prevMove.piece][prevMove.to];
+        }
+    }
+
+    static bool isQuietMove(const Move& m) {
+        return m.captured == NO_PIECE && !m.isEnPassant && m.promotion == NO_PIECE;
     }
 
     bool next(Move& move) {
@@ -555,58 +665,144 @@ public:
                     }
                     break;
                 }
-                case STAGE_GEN_EVASIONS: {
-                    Movegen::generateLegalMoves(board, moves, Movegen::GEN_ALL);
-                    std::sort(moves.begin(), moves.end(), [this](const Move& m1, const Move& m2) {
-                        return worker.scoreMove(m1, ply, ttMove, prevMove) > worker.scoreMove(m2, ply, ttMove, prevMove);
-                    });
-                    moveIndex = 0;
-                    stage = STAGE_EVASIONS;
-                    break;
-                }
-                case STAGE_EVASIONS: {
-                    while (moveIndex < moves.count) {
-                        Move candidate = moves[moveIndex++];
-                        if (candidate == ttMove) continue;
-                        move = candidate;
-                        return true;
-                    }
-                    stage = STAGE_DONE;
-                    break;
-                }
                 case STAGE_GEN_CAPTURES: {
                     Movegen::generateLegalMoves(board, moves, Movegen::GEN_CAPTURES);
-                    std::sort(moves.begin(), moves.end(), [this](const Move& m1, const Move& m2) {
-                        return worker.scoreMove(m1, ply, ttMove, prevMove) > worker.scoreMove(m2, ply, ttMove, prevMove);
-                    });
+                    int writeIdx = 0;
+                    for (int i = 0; i < moves.count; ++i) {
+                        Move m = moves[i];
+                        if (ttMove.from != SQ_NONE && m == ttMove) continue;
+                        if (m.promotion != NO_PIECE && pieceType(m.promotion) != QUEEN &&
+                            m.captured == NO_PIECE && !m.isEnPassant) {
+                            if (badCapCount < 256) badCaptures[badCapCount++] = m;
+                            continue;
+                        }
+                        int sc = 0;
+                        if (m.promotion != NO_PIECE && pieceType(m.promotion) == QUEEN) {
+                            sc = 1000000 + ((m.captured != NO_PIECE) ? mvvLvaScore(m) : 0);
+                        } else {
+                            sc = mvvLvaScore(m) + worker.getCapHistory(m);
+                        }
+                        moves[writeIdx] = m;
+                        scores[writeIdx] = sc;
+                        writeIdx++;
+                    }
+                    moves.count = writeIdx;
                     moveIndex = 0;
-                    stage = STAGE_CAPTURES;
+                    stage = STAGE_GOOD_CAPTURES;
                     break;
                 }
-                case STAGE_CAPTURES: {
+                case STAGE_GOOD_CAPTURES: {
                     while (moveIndex < moves.count) {
+                        pickBestMove(moves.moves, scores, moveIndex, moves.count);
                         Move candidate = moves[moveIndex++];
-                        if (candidate == ttMove) continue;
-                        move = candidate;
+                        if (candidate.promotion != NO_PIECE && pieceType(candidate.promotion) == QUEEN) {
+                            move = candidate;
+                            return true;
+                        }
+                        int threshold = -worker.getCapHistory(candidate) / 32;
+                        if (SEE::seeGE(board, candidate, threshold)) {
+                            move = candidate;
+                            return true;
+                        }
+                        if (badCapCount < 256) {
+                            badCaptures[badCapCount++] = candidate;
+                        }
+                    }
+                    stage = skipQuiets ? STAGE_BAD_CAPTURES : STAGE_KILLER_1;
+                    break;
+                }
+                case STAGE_KILLER_1: {
+                    stage = skipQuiets ? STAGE_BAD_CAPTURES : STAGE_KILLER_2;
+                    if (!skipQuiets && killer1.from != SQ_NONE && killer1 != ttMove &&
+                        isQuietMove(killer1) && isLegalMove(board, killer1)) {
+                        move = killer1;
                         return true;
                     }
-                    stage = STAGE_GEN_QUIETS;
+                    break;
+                }
+                case STAGE_KILLER_2: {
+                    stage = skipQuiets ? STAGE_BAD_CAPTURES : STAGE_COUNTERMOVE;
+                    if (!skipQuiets && killer2.from != SQ_NONE && killer2 != ttMove &&
+                        killer2 != killer1 && isQuietMove(killer2) && isLegalMove(board, killer2)) {
+                        move = killer2;
+                        return true;
+                    }
+                    break;
+                }
+                case STAGE_COUNTERMOVE: {
+                    stage = skipQuiets ? STAGE_BAD_CAPTURES : STAGE_GEN_QUIETS;
+                    if (!skipQuiets && counterMove.from != SQ_NONE && counterMove != ttMove &&
+                        counterMove != killer1 && counterMove != killer2 &&
+                        isQuietMove(counterMove) && isLegalMove(board, counterMove)) {
+                        move = counterMove;
+                        return true;
+                    }
                     break;
                 }
                 case STAGE_GEN_QUIETS: {
+                    if (skipQuiets) {
+                        stage = STAGE_BAD_CAPTURES;
+                        break;
+                    }
                     Movegen::generateLegalMoves(board, moves, Movegen::GEN_QUIETS);
-                    std::sort(moves.begin(), moves.end(), [this](const Move& m1, const Move& m2) {
-                        return worker.scoreMove(m1, ply, ttMove, prevMove) > worker.scoreMove(m2, ply, ttMove, prevMove);
-                    });
+                    int writeIdx = 0;
+                    for (int i = 0; i < moves.count; ++i) {
+                        Move m = moves[i];
+                        if ((ttMove.from != SQ_NONE && m == ttMove) ||
+                            (killer1.from != SQ_NONE && m == killer1) ||
+                            (killer2.from != SQ_NONE && m == killer2) ||
+                            (counterMove.from != SQ_NONE && m == counterMove)) {
+                            continue;
+                        }
+                        moves[writeIdx] = m;
+                        scores[writeIdx] = worker.getQuietHistory(m, ply);
+                        writeIdx++;
+                    }
+                    moves.count = writeIdx;
                     moveIndex = 0;
                     stage = STAGE_QUIETS;
                     break;
                 }
                 case STAGE_QUIETS: {
-                    while (moveIndex < moves.count) {
-                        Move candidate = moves[moveIndex++];
-                        if (candidate == ttMove) continue;
-                        move = candidate;
+                    if (skipQuiets) {
+                        stage = STAGE_BAD_CAPTURES;
+                        break;
+                    }
+                    if (moveIndex < moves.count) {
+                        pickBestMove(moves.moves, scores, moveIndex, moves.count);
+                        move = moves[moveIndex++];
+                        return true;
+                    }
+                    stage = STAGE_BAD_CAPTURES;
+                    break;
+                }
+                case STAGE_BAD_CAPTURES: {
+                    if (badCapIndex < badCapCount) {
+                        move = badCaptures[badCapIndex++];
+                        return true;
+                    }
+                    stage = STAGE_DONE;
+                    break;
+                }
+                case STAGE_GEN_EVASIONS: {
+                    Movegen::generateLegalMoves(board, moves, Movegen::GEN_ALL);
+                    int writeIdx = 0;
+                    for (int i = 0; i < moves.count; ++i) {
+                        Move m = moves[i];
+                        if (ttMove.from != SQ_NONE && m == ttMove) continue;
+                        moves[writeIdx] = m;
+                        scores[writeIdx] = worker.scoreMove(m, ply, ttMove, prevMove);
+                        writeIdx++;
+                    }
+                    moves.count = writeIdx;
+                    moveIndex = 0;
+                    stage = STAGE_EVASIONS;
+                    break;
+                }
+                case STAGE_EVASIONS: {
+                    if (moveIndex < moves.count) {
+                        pickBestMove(moves.moves, scores, moveIndex, moves.count);
+                        move = moves[moveIndex++];
                         return true;
                     }
                     stage = STAGE_DONE;
@@ -648,37 +844,91 @@ int SearchWorker::quiescence(int alpha, int beta, int ply) {
         }
     }
 
-    if (!inCheck) {
-        int standPat = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board);
-        if (standPat >= beta) {
-            return beta;
+    bool isPV = (beta - alpha > 1);
+    int originalAlpha = alpha;
+
+    TTData entry;
+    Move ttMove;
+    bool ttHit = probeTT(board.zobristKey, entry);
+    if (ttHit) {
+        ttMove = unpackMove(entry.move16, board);
+        if (!isPV && board.halfmoveClock < 90) {
+            int ttScore = scoreFromTT(entry.score, ply);
+            TTFlag ttFlag = entry.flag();
+            if (ttFlag == TT_EXACT ||
+                (ttFlag == TT_LOWERBOUND && ttScore >= beta) ||
+                (ttFlag == TT_UPPERBOUND && ttScore <= alpha)) {
+                return ttScore;
+            }
         }
-        if (standPat > alpha) {
-            alpha = standPat;
+    }
+
+    int staticEval = VALUE_NONE;
+    int bestScoreLocal = -VALUE_INFINITE;
+
+    if (!inCheck) {
+        if (ttHit && entry.staticEval != VALUE_NONE) {
+            staticEval = entry.staticEval;
+        } else {
+            staticEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board);
+        }
+        bestScoreLocal = staticEval;
+        if (staticEval >= beta) {
+            return staticEval;
+        }
+        if (staticEval > alpha) {
+            alpha = staticEval;
         }
     }
 
     Movegen::MoveList legalMoves;
     if (inCheck) {
-        getSortedMoves(legalMoves, ply, Move());
+        Movegen::generateLegalMoves(board, legalMoves, Movegen::GEN_ALL);
     } else {
         Movegen::generateLegalMoves(board, legalMoves, Movegen::GEN_CAPTURES);
-        std::sort(legalMoves.begin(), legalMoves.end(), [this, ply](const Move& a, const Move& b) {
-            return scoreMove(a, ply, Move(), Move()) > scoreMove(b, ply, Move(), Move());
-        });
     }
 
     if (legalMoves.empty()) {
-        if (inCheck) {
-            return -MATE_SCORE + ply;
-        }
-        return alpha;
+        return inCheck ? (-MATE_SCORE + ply) : bestScoreLocal;
     }
 
-    for (const Move& move : legalMoves) {
-        if (!inCheck && (move.captured != NO_PIECE || move.isEnPassant)) {
-            if (!SEE::hasPositiveSEE(board, move, 0)) {
+    int scores[256];
+    for (int i = 0; i < legalMoves.count; ++i) {
+        const Move& m = legalMoves[i];
+        if (ttMove.from != SQ_NONE && m == ttMove) {
+            scores[i] = 10000000;
+        } else if (m.captured != NO_PIECE || m.isEnPassant) {
+            scores[i] = 5000000 + mvvLvaScore(m) + getCapHistory(m);
+        } else if (m.promotion != NO_PIECE && pieceType(m.promotion) == QUEEN) {
+            scores[i] = 4500000;
+        } else {
+            scores[i] = inCheck ? getQuietHistory(m, ply) : -1000000;
+        }
+    }
+
+    bool hasNonPawn = board.hasNonPawnMaterial(board.getSideToMove());
+    Move bestMoveLocal;
+    int movesSearched = 0;
+
+    for (int i = 0; i < legalMoves.count; ++i) {
+        pickBestMove(legalMoves.moves, scores, i, legalMoves.count);
+        const Move& move = legalMoves[i];
+
+        if (!inCheck) {
+            bool isPromo = (move.promotion != NO_PIECE);
+            if (isPromo && pieceType(move.promotion) != QUEEN && move.captured == NO_PIECE) {
                 continue;
+            }
+            if (!isPromo && hasNonPawn && std::abs(alpha) < MATE_THRESHOLD) {
+                int capVal = getPieceValue(capVictimType(move));
+                if (staticEval + capVal + 200 <= alpha) {
+                    continue;
+                }
+            }
+            if (move.captured != NO_PIECE || move.isEnPassant) {
+                if (!SEE::seeGE(board, move, 0)) {
+                    continue;
+                }
             }
         }
 
@@ -686,19 +936,32 @@ int SearchWorker::quiescence(int alpha, int beta, int ply) {
         prefetchTT(board.zobristKey);
         int score = -quiescence(-beta, -alpha, ply + 1);
         board.undoMove(move);
+        movesSearched++;
 
         if (stopSearch.load(std::memory_order_relaxed)) {
             return 0;
         }
 
-        if (score >= beta) {
-            return beta;
-        }
-        if (score > alpha) {
-            alpha = score;
+        if (score > bestScoreLocal) {
+            bestScoreLocal = score;
+            bestMoveLocal = move;
+            if (score > alpha) {
+                alpha = score;
+                if (score >= beta) {
+                    storeTT(board.zobristKey, 0, score, TT_LOWERBOUND, move, ply, staticEval, ttHit && entry.isPV());
+                    return score;
+                }
+            }
         }
     }
-    return alpha;
+
+    if (inCheck && movesSearched == 0) {
+        return -MATE_SCORE + ply;
+    }
+
+    TTFlag flag = (bestScoreLocal > originalAlpha) ? TT_EXACT : TT_UPPERBOUND;
+    storeTT(board.zobristKey, 0, bestScoreLocal, flag, bestMoveLocal, ply, staticEval, ttHit && entry.isPV());
+    return bestScoreLocal;
 }
 
 int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNull, Move excludedMove, Move prevMove) {
@@ -717,6 +980,12 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
     }
 
     bool inCheck = Movegen::inCheck(board, board.getSideToMove());
+    SearchStack* ss = &stack[ply + 4];
+    ss->inCheck = inCheck;
+    ss[1].killers[0] = Move();
+    ss[1].killers[1] = Move();
+    ss->excludedMove = excludedMove;
+
     if (ply > 0) {
         if (board.isRepetition(ply) || board.isInsufficientMaterial()) {
             return 0;
@@ -775,16 +1044,16 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
     int staticEval = VALUE_NONE;
     bool improving = false;
     if (inCheck) {
-        staticEvalStack[ply] = VALUE_NONE;
+        ss->staticEval = VALUE_NONE;
     } else {
         if (ttHit && entry.staticEval != VALUE_NONE) {
             staticEval = entry.staticEval;
         } else {
             staticEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board);
         }
-        staticEvalStack[ply] = staticEval;
-        if (ply >= 2 && staticEvalStack[ply - 2] != VALUE_NONE) {
-            improving = (staticEval > staticEvalStack[ply - 2]);
+        ss->staticEval = staticEval;
+        if (ss[-2].staticEval != VALUE_NONE) {
+            improving = (staticEval > ss[-2].staticEval);
         }
     }
 
@@ -838,6 +1107,8 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
     if (allowNull && !inCheck && depth >= 3 && ply > 0 && board.hasNonPawnMaterial(board.getSideToMove()) && excludedMove.from == SQ_NONE) {
         if (staticEval >= beta) {
             int R = 2 + (depth >= 6 ? 1 : 0);
+            ss->currentMove = Move();
+            ss->contHistEntry = nullptr;
             board.makeNullMove();
             prefetchTT(board.zobristKey);
             int nullScore = -negamax(depth - 1 - R, -beta, -beta + 1, ply + 1, false, Move(), Move());
@@ -869,6 +1140,8 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
     int movesSearched = 0;
     Move quietsSearched[64];
     int quietsCount = 0;
+    Move capturesSearched[64];
+    int capturesCount = 0;
     Move move;
     MovePicker picker(*this, ply, ttMove, prevMove, inCheck);
 
@@ -882,7 +1155,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         bool isQuiet = !isCapture && !isPromotion;
 
         if (movesSearched > 0 && depth <= 2 && !inCheck && isQuiet && ply > 0 && excludedMove.from == SQ_NONE && std::abs(alpha) < MATE_THRESHOLD) {
-            if (ply >= MAX_PLY || (move != killerMoves[ply][0] && move != killerMoves[ply][1])) {
+            if (move != ss->killers[0] && move != ss->killers[1]) {
                 int margin = (depth == 1) ? 150 : 300;
                 if (staticEval + margin <= alpha) {
                     continue;
@@ -900,21 +1173,19 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
 
         if (!isPV && !inCheck && isQuiet && movesSearched > 0 && ply > 0 &&
             depth <= 3 && excludedMove.from == SQ_NONE && std::abs(alpha) < MATE_THRESHOLD) {
-            if (move.piece >= 0 && move.piece < 12 && move.to >= 0 && move.to < 64) {
-                if (historyTable[move.piece][move.to] < -1000 * depth) {
-                    continue;
-                }
+            if (getQuietHistory(move, ply) < -1500 * depth) {
+                continue;
             }
         }
 
         if (!isPV && !inCheck && movesSearched > 0 && ply > 0 &&
             depth <= 5 && excludedMove.from == SQ_NONE && std::abs(alpha) < MATE_THRESHOLD) {
             if (isQuiet) {
-                if (depth <= 3 && SEE::evaluate(board, move) < -50 * depth) {
+                if (depth <= 3 && !SEE::seeGE(board, move, -50 * depth)) {
                     continue;
                 }
             } else if (isCapture && !isPromotion) {
-                if (SEE::evaluate(board, move) < -90 * depth) {
+                if (!SEE::seeGE(board, move, -90 * depth)) {
                     continue;
                 }
             }
@@ -922,7 +1193,14 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
 
         if (isQuiet && quietsCount < 64) {
             quietsSearched[quietsCount++] = move;
+        } else if (isCapture && capturesCount < 64) {
+            capturesSearched[capturesCount++] = move;
         }
+
+        ss->currentMove = move;
+        ss->contHistEntry = (move.piece >= 0 && move.piece < 12 && move.to >= 0 && move.to < 64)
+            ? conthist[move.piece][move.to]
+            : nullptr;
 
         board.applyMove(move);
         prefetchTT(board.zobristKey);
@@ -935,21 +1213,16 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         } else {
 
             bool canLMR = (depth >= 3 && movesSearched >= (isPV ? 4 : 2) && isQuiet && !inCheck &&
-                           (ply >= MAX_PLY || (move != killerMoves[ply][0] && move != killerMoves[ply][1])));
+                           move != ss->killers[0] && move != ss->killers[1]);
             if (canLMR) {
                 int R = lmrTable[std::min(depth, 63)][std::min(movesSearched, 63)];
                 if (!isPV) R += 1;
                 if (!improving) R += 1;
-                if (move.piece >= 0 && move.piece < 12 && move.to >= 0 && move.to < 64) {
-                    int totalHist = historyTable[move.piece][move.to];
-                    if (prevMove.from != SQ_NONE && prevMove.piece >= 0 && prevMove.piece < 12 && prevMove.to >= 0 && prevMove.to < 64) {
-                        totalHist += conthist[prevMove.piece][prevMove.to][move.piece][move.to];
-                    }
-                    int histAdj = totalHist / 4096;
-                    if (histAdj > 2) histAdj = 2;
-                    if (histAdj < -2) histAdj = -2;
-                    R -= histAdj;
-                }
+                int totalHist = getQuietHistory(move, ply);
+                int histAdj = totalHist / 4096;
+                if (histAdj > 2) histAdj = 2;
+                if (histAdj < -2) histAdj = -2;
+                R -= histAdj;
                 R = std::max(0, R);
                 int reducedDepth = std::max(1, std::min(targetDepth, targetDepth - R));
                 score = -negamax(reducedDepth, -alpha - 1, -alpha, ply + 1, true, Move(), move);
@@ -973,47 +1246,34 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         }
 
         if (score >= beta) {
-            if (isQuiet) {
-                if (ply < MAX_PLY) {
-                    if (move != killerMoves[ply][0]) {
-                        killerMoves[ply][1] = killerMoves[ply][0];
-                        killerMoves[ply][0] = move;
-                    }
-                }
-                if (prevMove.from != SQ_NONE) {
-                    counterMoveTable[prevMove.from][prevMove.to] = move;
-                }
-                int bonus = depth * depth;
-                if (move.piece >= 0 && move.piece < 12 && move.to >= 0 && move.to < 64) {
-                    historyTable[move.piece][move.to] += bonus;
-                    if (historyTable[move.piece][move.to] > 100000) {
-                        historyTable[move.piece][move.to] = 100000;
-                    }
-                    if (prevMove.from != SQ_NONE && prevMove.piece >= 0 && prevMove.piece < 12 && prevMove.to >= 0 && prevMove.to < 64) {
-                        conthist[prevMove.piece][prevMove.to][move.piece][move.to] += bonus;
-                        if (conthist[prevMove.piece][prevMove.to][move.piece][move.to] > 100000) {
-                            conthist[prevMove.piece][prevMove.to][move.piece][move.to] = 100000;
-                        }
-                    }
-                }
+            int bonus = std::min(300 * depth - 250, 2000);
+            if (bonus < 0) bonus = 0;
 
+            if (isQuiet) {
+                if (ply < MAX_PLY && move != ss->killers[0]) {
+                    ss->killers[1] = ss->killers[0];
+                    ss->killers[0] = move;
+                }
+                if (prevMove.from != SQ_NONE && prevMove.piece >= 0 && prevMove.piece < 12 &&
+                    prevMove.to >= 0 && prevMove.to < 64) {
+                    counterMoveTable[prevMove.piece][prevMove.to] = move;
+                }
+                updateQuietHistory(move, ply, bonus);
                 for (int q = 0; q < quietsCount; ++q) {
-                    const Move& qm = quietsSearched[q];
-                    if (qm == move) continue;
-                    if (qm.piece >= 0 && qm.piece < 12 && qm.to >= 0 && qm.to < 64) {
-                        historyTable[qm.piece][qm.to] -= bonus;
-                        if (historyTable[qm.piece][qm.to] < -100000) {
-                            historyTable[qm.piece][qm.to] = -100000;
-                        }
-                        if (prevMove.from != SQ_NONE && prevMove.piece >= 0 && prevMove.piece < 12 && prevMove.to >= 0 && prevMove.to < 64) {
-                            conthist[prevMove.piece][prevMove.to][qm.piece][qm.to] -= bonus;
-                            if (conthist[prevMove.piece][prevMove.to][qm.piece][qm.to] < -100000) {
-                                conthist[prevMove.piece][prevMove.to][qm.piece][qm.to] = -100000;
-                            }
-                        }
+                    if (quietsSearched[q] != move) {
+                        updateQuietHistory(quietsSearched[q], ply, -bonus);
                     }
+                }
+            } else if (isCapture) {
+                updateCapHistory(move, bonus);
+            }
+
+            for (int c = 0; c < capturesCount; ++c) {
+                if (capturesSearched[c] != move) {
+                    updateCapHistory(capturesSearched[c], -bonus);
                 }
             }
+
             if (excludedMove.from == SQ_NONE) {
                 storeTT(board.zobristKey, depth, beta, TT_LOWERBOUND, move, ply, staticEval, isPV);
             }
@@ -1061,7 +1321,8 @@ Move SearchWorker::searchRoot(bool isMainThread) {
         return Move();
     }
 
-    staticEvalStack[0] = Movegen::inCheck(board, board.getSideToMove())
+    SearchStack* rootSS = &stack[4];
+    rootSS->staticEval = Movegen::inCheck(board, board.getSideToMove())
         ? VALUE_NONE
         : (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board);
 
@@ -1109,6 +1370,11 @@ Move SearchWorker::searchRoot(bool isMainThread) {
             int searchAlpha = alpha;
 
             for (const Move& move : legalMoves) {
+                rootSS->currentMove = move;
+                rootSS->contHistEntry = (move.piece >= 0 && move.piece < 12 && move.to >= 0 && move.to < 64)
+                    ? conthist[move.piece][move.to]
+                    : nullptr;
+
                 board.applyMove(move);
                 prefetchTT(board.zobristKey);
                 int score = 0;
@@ -1188,7 +1454,7 @@ Move SearchWorker::searchRoot(bool isMainThread) {
             bestMove = currentIterBestMove;
             bestScore = currentIterScore;
             prevScore = currentIterScore;
-            storeTT(board.zobristKey, currDepth, prevScore, TT_EXACT, bestMove, 0, staticEvalStack[0], true);
+            storeTT(board.zobristKey, currDepth, prevScore, TT_EXACT, bestMove, 0, rootSS->staticEval, true);
 
             if (isMainThread) {
                 long long elapsed = limits.startTime > 0 ? (nowMs() - limits.startTime) : 0;

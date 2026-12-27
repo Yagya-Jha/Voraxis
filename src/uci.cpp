@@ -94,6 +94,7 @@ void runBench(int depth) {
     ThreadPool::setThreadCount(1);
     Search::setTTSize(64);
     Search::clearTT();
+    ThreadPool::clearHistory();
     options.ownBook = false;
 
     Board board;
@@ -174,6 +175,7 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
             } catch (...) {}
         } else if (lowerName == "clear hash") {
             Search::clearTT();
+            ThreadPool::clearHistory();
         } else if (lowerName == "threads") {
             try {
                 options.threads = std::max(1, std::min(128, std::stoi(optValue)));
@@ -201,6 +203,7 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
     } else if (command == "ucinewgame") {
         board.reset();
         Search::clearTT();
+        ThreadPool::clearHistory();
     } else if (command == "position") {
         parsePosition(iss, board);
     } else if (command == "stop") {

@@ -36,6 +36,18 @@ constexpr int TB_WIN_SCORE = 29000;
 constexpr int TB_WIN_THRESHOLD = 28000;
 constexpr int VALUE_INFINITE = 32001;
 constexpr int VALUE_NONE = 32002;
+constexpr int MAX_HISTORY = 16384;
+
+struct SearchStack {
+    int staticEval = VALUE_NONE;
+    Move currentMove;
+    Move excludedMove;
+    Move killers[2];
+    int16_t (*contHistEntry)[64] = nullptr;
+    int doubleExts = 0;
+    bool inCheck = false;
+    bool ttPV = false;
+};
 
 struct TTData {
     uint16_t move16 = 0;
@@ -90,16 +102,24 @@ struct SearchWorker {
     SearchLimits limits;
     std::atomic<long long> searchedNodes{0};
     std::atomic<int> seldepth{0};
-    int historyTable[12][64];
-    int conthist[12][64][12][64];
-    Move killerMoves[MAX_PLY + 2][2];
-    Move counterMoveTable[64][64];
-    int staticEvalStack[MAX_PLY + 8];
+    int16_t historyTable[12][64];
+    int16_t conthist[12][64][12][64];
+    int16_t capHist[12][64][6];
+    Move counterMoveTable[12][64];
+    SearchStack stack[MAX_PLY + 12];
     Move bestMove;
     int bestScore = 0;
 
     SearchWorker(int id = 0);
+    void clearHistory();
+    void decayHistory();
+    void prepareSearch();
     void reset();
+
+    int getQuietHistory(const Move& move, int ply) const;
+    int getCapHistory(const Move& move) const;
+    void updateQuietHistory(const Move& move, int ply, int bonus);
+    void updateCapHistory(const Move& move, int bonus);
 
     Move searchRoot(bool isMainThread);
     int negamax(int depth, int alpha, int beta, int ply, bool allowNull, Move excludedMove, Move prevMove);

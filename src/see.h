@@ -9,6 +9,8 @@ namespace SEE {
 
 int evaluate(const Board& board, const Move& move);
 
+bool seeGE(const Board& board, const Move& move, int threshold = 0);
+
 bool hasPositiveSEE(const Board& board, const Move& move, int threshold = 0);
 
 }
