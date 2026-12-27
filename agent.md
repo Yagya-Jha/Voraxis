@@ -19,18 +19,7 @@ This file gives any coding agent full, verified context to pick up **Voraxis** e
 
 ---
 
-## 2. User Preferences & Constraints
-
-- **No comments in `src/`:** All comments were explicitly stripped from `src/*` in commit `1a879bc`. Keep source files clean/comment-free unless requested otherwise.
-- **No emojis in `README.md`**, and **no tournament performance / Elo numbers in `README.md`** (explicitly removed in `e63c256`).
-- **Keep PeSTO fallback toggleable:** When integrating NNUE, add `UseNNUE` and `EvalFile` UCI options so PeSTO remains available for A/B testing.
-- **Keep `build/` backups intact:** Do not delete older binaries (`voraxis_s11.exe` .. `voraxis_s14.exe`, etc.).
-- **Do not run unrequested simulations/matches** without user approval.
-- **Shell environment:** Windows PowerShell 5.1 (use `;` instead of `&&`, no POSIX flags like `rm -rf`).
-
----
-
-## 3. Repository Layout
+## 2. Repository Layout
 
 ```text
 Voraxis/
@@ -66,7 +55,7 @@ Voraxis/
 
 ---
 
-## 4. Build & Verification Commands
+## 3. Build & Verification Commands
 
 ### Windows Build (MinGW GCC 6.3.0, 32-bit `mingw32`)
 ```powershell
@@ -94,7 +83,7 @@ Expected: All 22 Perft positions pass (`12,578,109` total nodes).
 
 ---
 
-## 5. Key Verified Engine Internals (for NNUE Work)
+## 4. Key Verified Engine Internals (for NNUE Work)
 
 - **Eval entry point:** `int Voraxis::Evaluate::evaluate(const Board& board)` (`src/evaluate.h:11`).
 - **Eval init:** `Voraxis::Evaluate::init()` is called once in `src/main.cpp:15` *before* `UCI::loop()`.
@@ -114,25 +103,10 @@ Expected: All 22 Perft positions pass (`12,578,109` total nodes).
 
 ---
 
-## 6. External Assets & Paths
+## 5. External Assets & Paths
 
-- **Dataset (`Ravager_5ksn_data`):** `..\chess_bot\NNUE\Ravager_5ksn_data` (relative to repo root; **45 `.vf` files**).
 - **External test engines (outside repo root):**
   - `..\stash-14.0-windows-x86_64.exe`
   - `..\stash-21.0-windows-x86_64.exe`
 - **Cutechess CLI:** `%LOCALAPPDATA%\Programs\Cute Chess\cutechess-cli.exe`
 - **Python match runners:** `tests/run_s14_suite.py`, `tests/run_stash21_match_d12.py`, `tests/run_s13_tournaments.py`, `tests/run_stockfish_levels.py`, `tests/run_eval_benchmark.py`.
-
----
-
-## 7. Next Steps (from `project.md`)
-
-1. **Phase 1 — Train NNUE v2** on Kaggle GPU (`(768 -> 256) x 2 -> 1`, `SCReLU`, STM-relative, `EVAL_SCALE = 400.0`, WDL-blended loss `lambda = 0.5`). Export `voraxis_nnue.bin` with the 24-byte header specified in `project.md`.
-2. **Phase 2 — Native C++ integration:**
-   - Add `src/nnue.h` and `src/nnue.cpp` (comment-free, thread-safe, read-only weights, stack-local accumulators).
-   - Load weights in `Evaluate::init()` with fallback to PeSTO if missing.
-   - Add `UseNNUE` (bool) and `EvalFile` (string) UCI options in `src/uci.h` / `src/uci.cpp`. Reload on `EvalFile` change; call `Search::clearTT()` on `UseNNUE`/`EvalFile` change.
-   - Verify exact numerical match between C++ NNUE and trainer outputs on test FENs.
-   - Update both Windows and Linux build commands to include `src/nnue.cpp`.
-3. **Phase 3 — Validation:** Benchmark NPS and run A/B matches (`UseNNUE = true` vs `false`) using `tests/`.
-4. **Phase 4 — Performance (optional):** `int16`/`int32` quantization (`QA = 255`, `QB = 64`), incremental accumulator updates via per-thread `EvalState` stack in `SearchWorker`, scale to `H = 512`.
