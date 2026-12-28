@@ -305,4 +305,9 @@ int ThreadPool::getMaxSeldepth() {
     return maxSel;
 }
 
+int ThreadPool::getBestScore() {
+    if (workers.empty() || !workers[0]) return 0;
+    return workers[0]->bestScore;
+}
+
 }

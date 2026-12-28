@@ -21,10 +21,12 @@ C_SRCS   := src/syzygy/tbprobe.c
 OBJS     := $(patsubst src/%.cpp,$(OBJ_DIR)/%.o,$(CPP_SRCS)) $(OBJ_DIR)/syzygy/tbprobe.o
 MAIN_OBJ := $(OBJ_DIR)/main.o
 
+DEPS     := $(patsubst src/%.cpp,$(OBJ_DIR)/%.d,$(CPP_SRCS)) $(OBJ_DIR)/main.d
+
 CXXFLAGS := -O3 $(BASE_CXXFLAGS) $(ARCH) $(LTO) -DNDEBUG
 CFLAGS   := -O3 $(BASE_CFLAGS) $(ARCH) $(LTO) -DNDEBUG
 
-.PHONY: all debug asan tsan perft bench test-unit clean
+.PHONY: all debug asan tsan perft bench test-unit datagen tuner clean
 
 all: $(TARGET)
 
@@ -34,11 +36,13 @@ $(TARGET): $(OBJS) $(MAIN_OBJ)
 
 $(OBJ_DIR)/%.o: src/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(OBJ_DIR)/syzygy/tbprobe.o: src/syzygy/tbprobe.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+-include $(DEPS)
 
 debug:
 	$(MAKE) clean
@@ -69,5 +73,13 @@ test-unit: $(OBJS) tests/unit_tests.cpp
 	$(CXX) $(CXXFLAGS) tests/unit_tests.cpp $(OBJS) $(LDFLAGS) -o $(BUILD_DIR)/unit_tests
 	./$(BUILD_DIR)/unit_tests
 
+datagen: $(OBJS) tools/datagen.cpp
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) tools/datagen.cpp $(OBJS) $(LDFLAGS) -o $(BUILD_DIR)/datagen
+
+tuner: $(OBJS) tools/tuner.cpp
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) tools/tuner.cpp $(OBJS) $(LDFLAGS) -o $(BUILD_DIR)/tuner
+
 clean:
-	rm -rf $(OBJ_DIR) $(BUILD_DIR)/voraxis $(BUILD_DIR)/voraxis_debug $(BUILD_DIR)/voraxis_asan $(BUILD_DIR)/voraxis_tsan $(BUILD_DIR)/unit_tests
+	rm -rf $(OBJ_DIR) $(BUILD_DIR)/voraxis $(BUILD_DIR)/voraxis_debug $(BUILD_DIR)/voraxis_asan $(BUILD_DIR)/voraxis_tsan $(BUILD_DIR)/unit_tests $(BUILD_DIR)/datagen $(BUILD_DIR)/tuner
