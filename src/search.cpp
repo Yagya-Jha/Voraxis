@@ -1,4 +1,5 @@
 #include "search.h"
+#include "search_params.h"
 #include "threadpool.h"
 #include "board.h"
 #include "evaluate.h"
@@ -27,19 +28,31 @@ std::atomic<uint8_t> ttGen(0);
 static int lmrTable[64][64];
 static bool lmrInitialized = false;
 
-static void initLMRTable() {
-    if (lmrInitialized) return;
+static void fillLMRTable() {
+    double base = SearchParams::SP_LMR_BASE_X100 / 100.0;
+    double div = SearchParams::SP_LMR_DIV_X100 / 100.0;
     for (int d = 0; d < 64; ++d) {
         for (int m = 0; m < 64; ++m) {
             if (d == 0 || m == 0) {
                 lmrTable[d][m] = 0;
             } else {
-                lmrTable[d][m] = static_cast<int>(0.75 + std::log(static_cast<double>(d)) * std::log(static_cast<double>(m)) / 2.25);
+                lmrTable[d][m] = std::max(0, static_cast<int>(base + std::log(static_cast<double>(d)) * std::log(static_cast<double>(m)) / div));
             }
         }
     }
     lmrInitialized = true;
 }
+
+static void initLMRTable() {
+    if (lmrInitialized) return;
+    fillLMRTable();
+}
+
+#ifdef SPSA_TUNE
+void rebuildLMRTable() {
+    fillLMRTable();
+}
+#endif
 
 uint16_t packMove(const Move& m) {
     if (m.from < 0 || m.from > 63 || m.to < 0 || m.to > 63 || m.from == m.to) {
@@ -484,10 +497,24 @@ void SearchWorker::clearHistory() {
     std::memset(conthist, 0, sizeof(conthist));
     std::memset(capHist, 0, sizeof(capHist));
     std::memset(counterMoveTable, 0, sizeof(counterMoveTable));
+    std::fill_n(evalTable, EVAL_TABLE_SIZE, EvalHashEntry{});
     pawnTable.clear();
     for (int i = 0; i < MAX_PLY + 12; ++i) {
         stack[i] = SearchStack{};
     }
+}
+
+int SearchWorker::evaluateCached(const Board& b) {
+    EvalHashEntry& e = evalTable[b.zobristKey & EVAL_TABLE_MASK];
+    if (e.valid && e.key == b.zobristKey) {
+        return static_cast<int>(e.score);
+    }
+    int whiteCp = Evaluate::evaluate(b, &pawnTable);
+    int stmCp = (b.getSideToMove() == WHITE) ? whiteCp : -whiteCp;
+    e.key = b.zobristKey;
+    e.score = static_cast<int16_t>(stmCp);
+    e.valid = 1;
+    return stmCp;
 }
 
 void SearchWorker::decayHistory() {
@@ -836,7 +863,7 @@ int SearchWorker::quiescence(int alpha, int beta, int ply) {
     }
 
     if (ply >= MAX_PLY) {
-        int rawEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board, &pawnTable);
+        int rawEval = evaluateCached(board);
         return dampFiftyMove(rawEval, board.halfmoveClock);
     }
 
@@ -880,7 +907,7 @@ int SearchWorker::quiescence(int alpha, int beta, int ply) {
         if (ttHit && entry.staticEval != VALUE_NONE) {
             staticEval = entry.staticEval;
         } else {
-            staticEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board, &pawnTable);
+            staticEval = evaluateCached(board);
         }
         evalForStandPat = dampFiftyMove(staticEval, board.halfmoveClock);
         bestScoreLocal = evalForStandPat;
@@ -987,7 +1014,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
     }
 
     if (ply >= MAX_PLY) {
-        int rawEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board, &pawnTable);
+        int rawEval = evaluateCached(board);
         return dampFiftyMove(rawEval, board.halfmoveClock);
     }
 
@@ -1062,7 +1089,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         if (ttHit && entry.staticEval != VALUE_NONE) {
             staticEval = entry.staticEval;
         } else {
-            staticEval = (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board, &pawnTable);
+            staticEval = evaluateCached(board);
         }
         int dampedEval = dampFiftyMove(staticEval, board.halfmoveClock);
         ss->staticEval = dampedEval;
@@ -1113,14 +1140,14 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
 
     if (!isPV && !inCheck && ply > 0 && !isExcluded && std::abs(beta) < MATE_THRESHOLD) {
         if (depth <= 7) {
-            int rfpMargin = 75 * depth - (improving ? 60 : 0);
+            int rfpMargin = SearchParams::SP_RFP_MARGIN * depth - (improving ? SearchParams::SP_RFP_IMP : 0);
             if (eval - rfpMargin >= beta) {
                 return beta + (eval - beta) / 3;
             }
         }
 
         if (depth <= 2 && std::abs(alpha) < MATE_THRESHOLD) {
-            int razorMargin = 150 + 250 * depth;
+            int razorMargin = SearchParams::SP_RAZOR_BASE + SearchParams::SP_RAZOR_SLOPE * depth;
             if (eval + razorMargin <= alpha) {
                 int qScore = quiescence(alpha, alpha + 1, ply);
                 if (stopSearch.load(std::memory_order_relaxed)) return 0;
@@ -1133,7 +1160,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         if (allowNull && ply >= nmpMinPly && depth >= 3 &&
             eval >= beta && board.hasNonPawnMaterial(board.getSideToMove()) &&
             !(ttHit && entry.flag() == TT_UPPERBOUND && ttScore < beta && entry.depth >= depth - 3)) {
-            int R = 3 + depth / 3 + std::min((eval - beta) / 200, 3);
+            int R = SearchParams::SP_NMP_BASE + depth / SearchParams::SP_NMP_DIV + std::min((eval - beta) / SearchParams::SP_NMP_EVAL_DIV, 3);
             ss->currentMove = Move();
             ss->contHistEntry = nullptr;
             board.makeNullMove();
@@ -1158,7 +1185,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         }
 
         if (depth >= 5) {
-            int probCutBeta = beta + 180 - 40 * (improving ? 1 : 0);
+            int probCutBeta = beta + SearchParams::SP_PROBCUT_MARGIN - SearchParams::SP_PROBCUT_IMP * (improving ? 1 : 0);
             if (!(ttHit && entry.depth >= depth - 3 && ttScore < probCutBeta &&
                   (entry.flag() == TT_UPPERBOUND || entry.flag() == TT_EXACT))) {
                 int probCutDepth = depth - 4;
@@ -1209,7 +1236,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         entry.depth >= depth - 3 && std::abs(ttScore) < TB_WIN_THRESHOLD &&
         !isExcluded && isLegalMove(board, ttMove)) {
 
-        int sBeta = std::max(-TB_WIN_THRESHOLD + 1, ttScore - 2 * depth);
+        int sBeta = std::max(-TB_WIN_THRESHOLD + 1, ttScore - (SearchParams::SP_SE_MARGIN_X10 * depth) / 10);
         int sDepth = (depth - 1) / 2;
 
         Move savedK0 = ss->killers[0];
@@ -1227,7 +1254,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
         if (stopSearch.load(std::memory_order_relaxed)) return 0;
         if (sScore < sBeta) {
             extension = 1;
-            if (!isPV && ss->doubleExts <= 6 && sScore < sBeta - 20 && depth < MAX_PLY - 2) {
+            if (!isPV && ss->doubleExts <= 6 && sScore < sBeta - SearchParams::SP_DOUBLE_EXT_MARGIN && depth < MAX_PLY - 2) {
                 extension = 2;
                 ss->doubleExts = ss[-1].doubleExts + 1;
             }
@@ -1268,27 +1295,27 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
             bestScoreLocal > -TB_WIN_THRESHOLD && std::abs(alpha) < MATE_THRESHOLD) {
 
             if (isQuiet && !givesCheck && !isKillerOrCounter) {
-                if (lmrDepth <= 6 && eval + 120 + 100 * lmrDepth <= alpha) {
+                if (lmrDepth <= 6 && eval + SearchParams::SP_FUT_BASE + SearchParams::SP_FUT_SLOPE * lmrDepth <= alpha) {
                     continue;
                 }
                 if (depth <= 5) {
-                    int lmpThreshold = (3 + depth * depth) / (improving ? 1 : 2);
+                    int lmpThreshold = (SearchParams::SP_LMP_BASE + depth * depth) / (improving ? 1 : 2);
                     if (movesSearched >= lmpThreshold) {
                         continue;
                     }
                 }
-                if (lmrDepth <= 4 && getQuietHistory(move, ply) < -2000 * lmrDepth) {
+                if (lmrDepth <= 4 && getQuietHistory(move, ply) < -SearchParams::SP_HIST_PRUNE_SLOPE * lmrDepth) {
                     continue;
                 }
             }
 
             if (!givesCheck && depth <= 8) {
                 if (isQuiet && !isKillerOrCounter) {
-                    if (lmrDepth <= 5 && !SEE::seeGE(board, move, -25 * lmrDepth * lmrDepth)) {
+                    if (lmrDepth <= 5 && !SEE::seeGE(board, move, -SearchParams::SP_SEE_QUIET_COEFF * lmrDepth * lmrDepth)) {
                         continue;
                     }
                 } else if (isCapture && !isPromotion) {
-                    if (!SEE::seeGE(board, move, -90 * depth)) {
+                    if (!SEE::seeGE(board, move, -SearchParams::SP_SEE_CAP_SLOPE * depth)) {
                         continue;
                     }
                 }
@@ -1328,11 +1355,11 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
                 if (isKillerOrCounter) R -= 1;
 
                 if (isQuiet) {
-                    int histAdj = getQuietHistory(move, ply) / 4096;
+                    int histAdj = getQuietHistory(move, ply) / SearchParams::SP_LMR_HIST_DIV;
                     R -= std::max(-2, std::min(2, histAdj));
                 } else {
                     R -= 1;
-                    int capAdj = getCapHistory(move) / 4096;
+                    int capAdj = getCapHistory(move) / SearchParams::SP_LMR_HIST_DIV;
                     R -= std::max(-2, std::min(2, capAdj));
                 }
 
@@ -1342,7 +1369,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
                 if (score > alpha && reducedDepth < targetDepth) {
                     int newDepth = targetDepth;
                     if (bestScoreLocal > -TB_WIN_THRESHOLD) {
-                        if (score > bestScoreLocal + 40 + 2 * (targetDepth - reducedDepth) && newDepth < MAX_PLY - 1) {
+                        if (score > bestScoreLocal + SearchParams::SP_LMR_DEEPER_BASE + 2 * (targetDepth - reducedDepth) && newDepth < MAX_PLY - 1) {
                             newDepth++;
                         } else if (score < bestScoreLocal + targetDepth && newDepth > 1) {
                             newDepth--;
@@ -1374,7 +1401,7 @@ int SearchWorker::negamax(int depth, int alpha, int beta, int ply, bool allowNul
                 alpha = score;
 
                 if (score >= beta) {
-                    int bonus = std::min(300 * depth - 250, 2000);
+                    int bonus = std::min(SearchParams::SP_HIST_BONUS_MUL * depth - 250, SearchParams::SP_HIST_BONUS_CAP);
                     if (bonus < 0) bonus = 0;
 
                     if (isQuiet) {
@@ -1446,7 +1473,7 @@ Move SearchWorker::searchRoot(bool isMainThread) {
     SearchStack* rootSS = &stack[4];
     int rawRootStaticEval = Movegen::inCheck(board, board.getSideToMove())
         ? VALUE_NONE
-        : (board.getSideToMove() == WHITE ? 1 : -1) * Evaluate::evaluate(board, &pawnTable);
+        : evaluateCached(board);
     rootSS->staticEval = (rawRootStaticEval == VALUE_NONE)
         ? VALUE_NONE
         : dampFiftyMove(rawRootStaticEval, board.halfmoveClock);
@@ -1493,7 +1520,7 @@ Move SearchWorker::searchRoot(bool isMainThread) {
 
         rootDepth = currDepth;
         int searchDepth = currDepth;
-        int delta = 14;
+        int delta = SearchParams::SP_ASP_DELTA;
         int alpha = -MATE_SCORE;
         int beta = MATE_SCORE;
         if (currDepth >= 4 && std::abs(prevScore) < TB_WIN_THRESHOLD) {
@@ -1663,10 +1690,13 @@ Move SearchWorker::searchRoot(bool isMainThread) {
                     double denom = (totalAllRoot > 0) ? static_cast<double>(totalAllRoot) : static_cast<double>(totalIterNodes);
                     double nodeFraction = static_cast<double>(rootMoveNodes[bestMove.from * 64 + bestMove.to]) / denom;
                     nodeFraction = std::max(0.0, std::min(1.0, nodeFraction));
-                    double tmNodesScale = 1.5 - nodeFraction;
-                    double stabilityFactor = std::max(0.75, 1.15 - 0.10 * std::min(stableCount, 4));
-                    double fallingEval = std::max(0.75, std::min(1.35, 1.0 + evalDrop * 0.01));
-                    double failLowFactor = iterHadFailLow ? 1.25 : 1.0;
+                    double tmNodesScale = (SearchParams::SP_TM_NODE_BASE_X100 / 100.0) - nodeFraction;
+                    double stabBase = SearchParams::SP_TM_STAB_BASE_X100 / 100.0;
+                    double stabStep = SearchParams::SP_TM_STAB_STEP_X100 / 100.0;
+                    double stabilityFactor = std::max(0.75, stabBase - stabStep * std::min(stableCount, 4));
+                    double fallSlope = SearchParams::SP_TM_FALL_SLOPE_X1000 / 1000.0;
+                    double fallingEval = std::max(0.75, std::min(1.35, 1.0 + evalDrop * fallSlope));
+                    double failLowFactor = iterHadFailLow ? (SearchParams::SP_TM_FAILLOW_X100 / 100.0) : 1.0;
                     int64_t softLimit = static_cast<int64_t>(
                         limits.optimumTime * tmNodesScale * stabilityFactor * fallingEval * failLowFactor
                     );

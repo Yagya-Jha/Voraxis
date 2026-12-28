@@ -106,6 +106,17 @@ inline int dampFiftyMove(int eval, int halfmoveClock) {
     return eval;
 }
 
+constexpr size_t EVAL_TABLE_SIZE = 8192;
+constexpr size_t EVAL_TABLE_MASK = EVAL_TABLE_SIZE - 1;
+
+struct EvalHashEntry {
+    uint64_t key = 0;
+    int16_t score = 0;
+    uint8_t valid = 0;
+    uint8_t pad[5] = {};
+};
+static_assert(sizeof(EvalHashEntry) == 16, "EvalHashEntry must be 16 bytes");
+
 struct alignas(64) SearchWorker {
     int threadId = 0;
     Board board;
@@ -117,6 +128,7 @@ struct alignas(64) SearchWorker {
     int16_t capHist[12][64][6];
     Move counterMoveTable[12][64];
     Evaluate::PawnTable pawnTable;
+    EvalHashEntry evalTable[EVAL_TABLE_SIZE];
     SearchStack stack[MAX_PLY + 12];
     int rootDepth = 0;
     int nmpMinPly = 0;
@@ -129,6 +141,7 @@ struct alignas(64) SearchWorker {
     void decayHistory();
     void prepareSearch();
     void reset();
+    int evaluateCached(const Board& b);
 
     int getQuietHistory(const Move& move, int ply) const;
     int getCapHistory(const Move& move) const;
@@ -147,6 +160,9 @@ bool isPseudoLegal(const Board& b, const Move& m);
 bool isLegalMove(Board& b, const Move& m);
 
 Move getBestMove(Board& board, const SearchLimits& limits = SearchLimits());
+#ifdef SPSA_TUNE
+void rebuildLMRTable();
+#endif
 
 }
 }

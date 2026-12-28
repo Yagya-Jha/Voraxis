@@ -26,7 +26,7 @@ DEPS     := $(patsubst src/%.cpp,$(OBJ_DIR)/%.d,$(CPP_SRCS)) $(OBJ_DIR)/main.d
 CXXFLAGS := -O3 $(BASE_CXXFLAGS) $(ARCH) $(LTO) -DNDEBUG
 CFLAGS   := -O3 $(BASE_CFLAGS) $(ARCH) $(LTO) -DNDEBUG
 
-.PHONY: all debug asan tsan perft bench test-unit datagen tuner clean
+.PHONY: all debug asan tsan perft bench test-unit datagen tuner spsa pgo clean
 
 all: $(TARGET)
 
@@ -81,5 +81,29 @@ tuner: $(OBJS) tools/tuner.cpp
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) tools/tuner.cpp $(OBJS) $(LDFLAGS) -o $(BUILD_DIR)/tuner
 
+spsa:
+	@mkdir -p $(BUILD_DIR)
+	$(MAKE) CXXFLAGS="-O3 $(BASE_CXXFLAGS) $(ARCH) $(LTO) -DNDEBUG -DSPSA_TUNE" \
+	        CFLAGS="-O3 $(BASE_CFLAGS) $(ARCH) $(LTO) -DNDEBUG" \
+	        OBJ_DIR=$(BUILD_DIR)/obj_spsa \
+	        TARGET=$(BUILD_DIR)/voraxis_spsa
+
+pgo:
+	@rm -rf $(BUILD_DIR)/pgo_data $(BUILD_DIR)/obj_pgo
+	$(MAKE) CXXFLAGS="-O3 $(BASE_CXXFLAGS) $(ARCH) $(LTO) -DNDEBUG -fprofile-generate=$(CURDIR)/$(BUILD_DIR)/pgo_data" \
+	        CFLAGS="-O3 $(BASE_CFLAGS) $(ARCH) $(LTO) -DNDEBUG -fprofile-generate=$(CURDIR)/$(BUILD_DIR)/pgo_data" \
+	        LDFLAGS="-lpthread -fprofile-generate=$(CURDIR)/$(BUILD_DIR)/pgo_data" \
+	        OBJ_DIR=$(BUILD_DIR)/obj_pgo \
+	        TARGET=$(BUILD_DIR)/voraxis_pgo_gen
+	./$(BUILD_DIR)/voraxis_pgo_gen bench 10 > /dev/null
+	@printf "uci\nsetoption name OwnBook value false\nposition startpos\ngo depth 12\nposition fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\ngo depth 11\nquit\n" | ./$(BUILD_DIR)/voraxis_pgo_gen > /dev/null
+	@rm -rf $(BUILD_DIR)/obj_pgo $(BUILD_DIR)/voraxis_pgo_gen
+	$(MAKE) CXXFLAGS="-O3 $(BASE_CXXFLAGS) $(ARCH) $(LTO) -DNDEBUG -fprofile-use=$(CURDIR)/$(BUILD_DIR)/pgo_data -fprofile-correction" \
+	        CFLAGS="-O3 $(BASE_CFLAGS) $(ARCH) $(LTO) -DNDEBUG -fprofile-use=$(CURDIR)/$(BUILD_DIR)/pgo_data -fprofile-correction" \
+	        OBJ_DIR=$(BUILD_DIR)/obj_pgo \
+	        TARGET=$(BUILD_DIR)/voraxis_pgo
+	@cp $(BUILD_DIR)/voraxis_pgo $(TARGET)
+	@rm -rf $(BUILD_DIR)/pgo_data $(BUILD_DIR)/obj_pgo $(BUILD_DIR)/voraxis_pgo
+
 clean:
-	rm -rf $(OBJ_DIR) $(BUILD_DIR)/voraxis $(BUILD_DIR)/voraxis_debug $(BUILD_DIR)/voraxis_asan $(BUILD_DIR)/voraxis_tsan $(BUILD_DIR)/unit_tests $(BUILD_DIR)/datagen $(BUILD_DIR)/tuner
+	rm -rf $(OBJ_DIR) $(BUILD_DIR)/obj_spsa $(BUILD_DIR)/obj_pgo $(BUILD_DIR)/pgo_data $(BUILD_DIR)/voraxis $(BUILD_DIR)/voraxis_debug $(BUILD_DIR)/voraxis_asan $(BUILD_DIR)/voraxis_tsan $(BUILD_DIR)/voraxis_spsa $(BUILD_DIR)/voraxis_pgo $(BUILD_DIR)/voraxis_pgo_gen $(BUILD_DIR)/unit_tests $(BUILD_DIR)/datagen $(BUILD_DIR)/tuner

@@ -1,6 +1,7 @@
 #include "uci.h"
 #include "movegen.h"
 #include "search.h"
+#include "search_params.h"
 #include "threadpool.h"
 #include "book.h"
 #include "syzygy_bridge.h"
@@ -197,6 +198,43 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
         } else if (lowerName == "syzygypath") {
             options.syzygyPath = optValue;
             Syzygy::init(optValue);
+#ifdef SPSA_TUNE
+        } else {
+            try {
+                int v = std::stoi(optValue);
+                using namespace SearchParams;
+                if (lowerName == "sp_rfp_margin") SP_RFP_MARGIN = v;
+                else if (lowerName == "sp_rfp_imp") SP_RFP_IMP = v;
+                else if (lowerName == "sp_razor_base") SP_RAZOR_BASE = v;
+                else if (lowerName == "sp_razor_slope") SP_RAZOR_SLOPE = v;
+                else if (lowerName == "sp_nmp_base") SP_NMP_BASE = v;
+                else if (lowerName == "sp_nmp_div") SP_NMP_DIV = std::max(1, v);
+                else if (lowerName == "sp_nmp_eval_div") SP_NMP_EVAL_DIV = std::max(1, v);
+                else if (lowerName == "sp_probcut_margin") SP_PROBCUT_MARGIN = v;
+                else if (lowerName == "sp_probcut_imp") SP_PROBCUT_IMP = v;
+                else if (lowerName == "sp_se_margin_x10") SP_SE_MARGIN_X10 = v;
+                else if (lowerName == "sp_double_ext_margin") SP_DOUBLE_EXT_MARGIN = v;
+                else if (lowerName == "sp_fut_base") SP_FUT_BASE = v;
+                else if (lowerName == "sp_fut_slope") SP_FUT_SLOPE = v;
+                else if (lowerName == "sp_lmp_base") SP_LMP_BASE = v;
+                else if (lowerName == "sp_hist_prune_slope") SP_HIST_PRUNE_SLOPE = v;
+                else if (lowerName == "sp_see_quiet_coeff") SP_SEE_QUIET_COEFF = v;
+                else if (lowerName == "sp_see_cap_slope") SP_SEE_CAP_SLOPE = v;
+                else if (lowerName == "sp_lmr_base_x100") { SP_LMR_BASE_X100 = v; Search::rebuildLMRTable(); }
+                else if (lowerName == "sp_lmr_div_x100") { SP_LMR_DIV_X100 = std::max(50, v); Search::rebuildLMRTable(); }
+                else if (lowerName == "sp_lmr_hist_div") SP_LMR_HIST_DIV = std::max(256, v);
+                else if (lowerName == "sp_lmr_deeper_base") SP_LMR_DEEPER_BASE = v;
+                else if (lowerName == "sp_asp_delta") SP_ASP_DELTA = std::max(1, v);
+                else if (lowerName == "sp_hist_bonus_mul") SP_HIST_BONUS_MUL = v;
+                else if (lowerName == "sp_hist_bonus_cap") SP_HIST_BONUS_CAP = v;
+                else if (lowerName == "sp_tm_node_base_x100") SP_TM_NODE_BASE_X100 = v;
+                else if (lowerName == "sp_tm_stab_base_x100") SP_TM_STAB_BASE_X100 = v;
+                else if (lowerName == "sp_tm_stab_step_x100") SP_TM_STAB_STEP_X100 = v;
+                else if (lowerName == "sp_tm_fall_slope_x1000") SP_TM_FALL_SLOPE_X1000 = v;
+                else if (lowerName == "sp_tm_faillow_x100") SP_TM_FAILLOW_X100 = v;
+                else if (lowerName == "sp_tm_sudden_death_div") SP_TM_SUDDEN_DEATH_DIV = std::max(5, v);
+            } catch (...) {}
+#endif
         }
     } else if (command == "isready") {
         std::cout << "readyok\n";
@@ -241,7 +279,7 @@ void handleCommand(const std::string& line, Board& board, bool& running) {
                 if (movestogo > 0) {
                     limits.optimumTime = (myTime / (movestogo + 1)) + (myInc * 3 / 4);
                 } else {
-                    limits.optimumTime = (myTime / 20) + (myInc * 4 / 5);
+                    limits.optimumTime = (myTime / SearchParams::SP_TM_SUDDEN_DEATH_DIV) + (myInc * 4 / 5);
                 }
                 limits.optimumTime = std::min(limits.optimumTime, myTime / 2);
                 limits.optimumTime = std::max<int64_t>(1, limits.optimumTime);
