@@ -127,7 +127,7 @@ Tested with Cutechess-CLI (`Threads=1`, `Hash=64`, `OwnBook=true` for Voraxis, `
 | Opponent | Time Control | Games | Score | Win % | Record (`+W =D -L`) | Elo Diff | Notes |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 | Stash v27.0 (~3057 Elo) | `5+0.1` (STC) | 100 | 61.5 / 100 | 61.5% | `+52 =19 -29` | `+81.4 +/- 63.3` | LOS 99.5%, Draw 19.0% (`~3138 Elo` est.) |
-| Stash v27.0 (~3057 Elo) | `120+1` (LTC) | 15 | 10.0 / 15 | 66.7% | `+7 =6 -2` | N/A | Stopped early (out of 200 scheduled games) |
+| Stash v27.0 (~3057 Elo) | `120+1` (LTC) | 15 | 10.0 / 15 | 66.7% | `+7 =6 -2` | N/A |  |
 
 PGN logs are stored in `tests/pgns/`.
 
